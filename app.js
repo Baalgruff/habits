@@ -90,7 +90,7 @@ function defaults() {
     prepDone: {}, cueShown: {}, morningShown: {}, dismissed: {}, session: null,
     set: { easy: false, pausedUntil: null, nightFrom: '22:30', nightTo: '06:00', idleSec: 120, sound: true, checkin: true,
       chapterStart: weekStart(today()), chapterWeeks: 6, lastMonthly: monthOf(today()), lastBackup: null,
-      pastNote: 'In your first experiment, screen craving was lowest around day 25.' }
+      pastNote: '' }
   };
 }
 var S;
@@ -626,7 +626,7 @@ SCREENS.feelings = function () {
     (any ? lineChart(data) : '<div class="grow center muted" style="text-align:center">Your evening check-ins will draw lines here.<br>Three taps a night is enough.</div>') + '</div>' +
     '<div class="col side"><div class="card" style="gap:8px"><span class="kicker">Screen time this week</span><div class="between"><span>Chosen, film night</span><b>' + chosen + '</b></div><div class="between"><span>Drifted into it</span><b>' + drifted + '</b></div></div>' +
     '<div class="card" style="gap:8px"><span class="kicker">When old habits came back</span>' + (rk.length ? rk.map(function (r) { return '<div class="between"><span>' + esc(r) + '</span><b>' + reasons[r] + '</b></div>'; }).join('') : '<span class="small muted">Nothing in the last month.</span>') + '</div>' +
-    '<div class="card moss grow" style="gap:6px"><span class="kicker moss">Your own pattern</span><span class="small">' + esc(S.set.pastNote || '') + (low && any && data.filter(function (d) { return d.craving != null; }).length >= 3 ? ' This chapter, craving has been lowest in the week of ' + shortDate(low.ws) + '.' : '') + '</span></div></div></div></div>';
+    '<div class="card moss grow" style="gap:6px"><span class="kicker moss">Your own pattern</span><span class="small">' + esc(S.set.pastNote || (low && any && data.filter(function (d) { return d.craving != null; }).length >= 3 ? '' : 'Patterns from your check-ins show up here after a few weeks.')) + (low && any && data.filter(function (d) { return d.craving != null; }).length >= 3 ? ' This chapter, craving has been lowest in the week of ' + shortDate(low.ws) + '.' : '') + '</span></div></div></div></div>';
 };
 
 function monthGoal(h, m) {
@@ -736,9 +736,9 @@ SCREENS.settings = function () {
     tog('sound', S.set.sound, 'Sound when logging', '') +
     '<div class="between"><div class="col gap4"><b style="font-size:16px">Night screen</b><span class="tiny muted">The idle screen turns dark and dim between these times.</span></div><div style="display:flex;gap:8px;align-items:center"><input class="input" type="time" data-set="nightFrom" value="' + S.set.nightFrom + '" style="width:150px"><span>to</span><input class="input" type="time" data-set="nightTo" value="' + S.set.nightTo + '" style="width:150px"></div></div>' +
     '<div class="between"><div class="col gap4"><b style="font-size:16px">Chapters</b><span class="tiny muted">Chapter ' + chapterInfo().no + ', started ' + shortDate(S.set.chapterStart) + '.</span></div><div style="display:flex;gap:8px;align-items:center"><div class="stepper"><button data-a="chW" data-v="-1" aria-label="Shorter">−</button><b>' + S.set.chapterWeeks + '</b><button data-a="chW" data-v="1" aria-label="Longer">+</button></div><span class="small muted">weeks</span></div></div>' +
-    '<div class="col gap6"><b style="font-size:16px">Note from your earlier experiment</b><input class="input" data-set="pastNote" value="' + esc(S.set.pastNote) + '"></div>' +
-    '</div><div class="col side"><div class="card" style="gap:10px"><span class="kicker">Your data</span><span class="small">Storage: ' + ps + '</span><span class="small muted">' + bd + ' · ' + plural(S.logs.length, 'entry', 'entries') + '</span>' +
-    '<button class="btn sm moss" data-a="backup">Save backup file</button><button class="btn sm" data-a="backupText">Show backup as text</button><button class="btn sm" data-a="restoreSheet">Restore a backup</button></div>' +
+    '<div class="col gap6"><b style="font-size:16px">Your own note</b><input class="input" data-set="pastNote" value="' + esc(S.set.pastNote) + '" placeholder="Optional, e.g. something you learned before. Shown under How you\'ve felt."></div>' +
+    '</div><div class="col side scroll"><div class="card" style="gap:10px"><span class="kicker">Your data</span><span class="small">Storage: ' + ps + '</span><span class="small muted">' + bd + ' · ' + plural(S.logs.length, 'entry', 'entries') + '</span>' +
+    '<button class="btn sm moss" data-a="backup">Save backup file</button><button class="btn sm" data-a="backupText">Show backup as text</button><button class="btn sm" data-a="restoreSheet">Restore a backup</button><button class="btn sm" data-a="earlierSheet">Add earlier data</button>' + (S.earlier ? '<span class="tiny muted">Earlier data added ' + (S.earlier.added ? shortDate(S.earlier.added) : '') + '</span>' : '') + '</div>' +
     '<div class="card" style="gap:8px"><span class="kicker">Start over</span><button class="btn sm ghost" data-a="resetAsk">Erase everything…</button></div></div></div>' + nav('settings') + '</div>';
 };
 
@@ -946,6 +946,21 @@ var A = {
       catch (e) { toast('That doesn\'t look like a backup.'); }
     }
     if (f) { var r = new FileReader(); r.onload = function () { apply(r.result); }; r.readAsText(f); } else if (txt) apply(txt); else toast('Pick a file or paste the text first.');
+  },
+  earlierSheet: function () {
+    openSheet('<span class="kicker">Earlier data</span><b style="font-size:20px">Add data from before this app</b><span class="small muted">For example your own experiment. It is stored only on this tablet, like everything else, and is kept in backups. Your current habits are not touched.</span><input type="file" accept=".json,application/json" id="ef" class="input" style="padding-top:8px"><textarea class="input" id="et" placeholder="…or paste the data here"></textarea><div style="display:flex;gap:10px"><button class="btn moss" data-a="earlierGo">Add</button><button class="btn ghost" data-a="closeSheet">Cancel</button></div>');
+  },
+  earlierGo: function () {
+    var f = document.getElementById('ef').files[0], txt = document.getElementById('et').value.trim();
+    function apply(raw) {
+      try {
+        var d = JSON.parse(raw); if (!d || typeof d !== 'object' || d.habits) throw 0;   // a full backup belongs in Restore
+        d.added = today(); S.earlier = d;
+        if (d.note && !S.set.pastNote) S.set.pastNote = String(d.note);
+        save(); toast('Earlier data added.'); closeSheet();
+      } catch (e) { toast(raw.indexOf('"habits"') >= 0 ? 'That is a full backup. Use Restore instead.' : 'Could not read that data.'); }
+    }
+    if (f) { var r = new FileReader(); r.onload = function () { apply(r.result); }; r.readAsText(f); } else if (txt) apply(txt); else toast('Pick a file or paste the data first.');
   },
   resetAsk: function () { openSheet('<span class="kicker">Erase everything</span><b style="font-size:22px">This deletes all habits and history on this tablet.</b><span class="small muted">Save a backup first if you might want it back.</span><div style="display:flex;gap:10px"><button class="btn clay" data-a="resetGo">Erase</button><button class="btn ghost" data-a="closeSheet">Cancel</button></div>'); },
   resetGo: function () { localStorage.setItem(KEY + '.beforeReset', JSON.stringify(S)); S = defaults(); save(); go('today'); }
