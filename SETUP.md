@@ -1,4 +1,13 @@
-# Habits – tablet setup (Xiaomi Pad 5)
+# Habits – tablet setup (Xiaomi Pad 5) · Alpha 0.1
+
+## Alpha 0.1: starting tomorrow
+- Upload the files to GitHub as before, then open the app once so it updates (Settings shows "Alpha 0.1").
+- Habits → Start a Reset. Set the goal, the free evenings (Sat and Sun by default), tap "+ Christmas and New Year", pick your if-then plan and start on Monday.
+- Day to day, the only thing you need is Close the day before bed. Tap the resting screen, tap your name, and after 20:00 it opens straight into Close the day. Tomorrow evening's plan is picked there, so there's nothing to decide when you're tired.
+- On Sundays, Close the day adds "Your week": what happened, and (when landing) next week's screen evenings.
+- The tablet never opens screens by itself unless you turn that on in Settings.
+- Spot something to change? Settings → Notes for later. Save a backup now and then; Close the day reminds you every two weeks.
+
 
 ## 1. Put it online (once, about 10 minutes, on your PC)
 The app needs a fixed web address so the browser keeps its data. Opening index.html straight from the tablet's storage (file://) is what usually loses data.
@@ -37,4 +46,4 @@ In the app: Settings → Save backup file (goes to Downloads), or "Show backup a
 A tablet on the charger all the time can swell its battery after a few years. Look in Settings → Battery for a charging-protection option. If there isn't one, a smart plug that charges it a few hours a day does the same job.
 
 ## Updating the app
-Upload the changed files to the same repository. In sw.js, raise the number in `habits-v8` (to `habits-v9` and so on) so the tablet picks up the new version on its next start.
+Upload the changed files to the same repository. In sw.js, raise the number in `habits-v9` (to `habits-v10` and so on) so the tablet picks up the new version on its next start.

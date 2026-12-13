@@ -90,6 +90,7 @@ var PRESETS = {
 
 /* ---------------------------------------------------------------- nightly questions */
 // All answered with taps. Picked because each one is something you can change, or that shapes how a day feels.
+var APP_VERSION = 'Alpha 0.1';
 var QUESTIONS = [
   { k: 'mood', label: 'Mood', hint: 'low to good', type: 'scale', on: true, page: 1 },
   { k: 'energy', label: 'Energy', hint: 'drained to full', type: 'scale', on: true, page: 1 },
@@ -128,6 +129,7 @@ function rvSteps() {
   if (rsStepDue()) st.splice(st.length - 1, 0, 'reset');
   [1, 2, 3, 4].forEach(function (n) { if (qPage(n).length) st.push(n); });
   if (qOn(QUESTIONS.filter(function (q) { return q.k === 'who5'; })[0]) && who5Due()) st.push('who5');
+  if (weekday(today()) === 6) st.push('wk');
   st.push('tomorrow');
   return st;
 }
@@ -171,7 +173,7 @@ var KEY2 = 'habitdevice.v2';
 var PCOLORS = { clay: '#B5532E', moss: '#3F6B4E', blue: '#3E6A9E', sand: '#A9852F', plum: '#8A5A83' };
 var ROOT, S = null;
 function fillPerson(d) { var def = defaults(); for (var k in def) if (!(k in d)) d[k] = def[k]; for (var s in def.set) if (!(s in d.set)) d.set[s] = def.set[s]; return d; }
-function newRoot() { return { v: 2, profiles: [], people: {}, current: null, device: { nightFrom: '22:30', nightTo: '06:00', idleSec: 120, lastBackup: null } }; }
+function newRoot() { return { v: 2, profiles: [], people: {}, current: null, device: { nightFrom: '22:30', nightTo: '06:00', idleSec: 120, lastBackup: null, autoOpen: false, notes: [] } }; }
 function fixRoot(r) {
   var nr = newRoot(), k;
   for (k in nr) if (!(k in r)) r[k] = nr[k];
@@ -220,11 +222,11 @@ function askPersist() {
 }
 
 /* ---------------------------------------------------------------- domain */
-function active() { return S.habits.filter(function (h) { return !h.archived && !h.established; }); }
+function active() { return S.habits.filter(function (h) { return !h.archived && !h.established && !h.resting; }); }
 var MAIN_SLOTS = 3, EXTRA_SLOTS = 2;
 function mains() { return active().filter(function (h) { return !h.extra; }); }   // the three you are building
 function extras() { return active().filter(function (h) { return h.extra; }); }   // up to two light ones on top
-function established() { return S.habits.filter(function (h) { return !h.archived && h.established; }); }
+function established() { return S.habits.filter(function (h) { return !h.archived && h.established && !h.resting; }); }
 function hab(id) { for (var i = 0; i < S.habits.length; i++) if (S.habits[i].id === id) return S.habits[i]; return null; }
 function isPaused(k) { return !!(S.set.pausedUntil && (k || today()) <= S.set.pausedUntil); }
 // away: a trip. flex days: often not home (Fri, Sat by default). Neither ever counts as missed; fill them in later.
@@ -324,19 +326,20 @@ function chapterInfo() {
 /* ---------------------------------------------------------------- view state */
 var view = { name: 'today', p: {} };
 var sheet = null;           // { html } overlay
-function go(name, p) { if (name !== 'breathe') stopBreath(); view = { name: name, p: p || {} }; sheet = null; render(); }
+function go(name, p) { if (name !== 'breathe') stopBreath(); var ch = !view || view.name !== name; view = { name: name, p: p || {} }; sheet = null; render(ch); }
 function isNight() { return inRange(minutesNow(), ROOT.device.nightFrom, ROOT.device.nightTo); }
 function setAmbient() {
   var amb = view.name === 'idle' || view.name === 'who';
   document.body.classList.toggle('amb', amb);
   document.body.classList.toggle('night', amb && view.name === 'idle' && isNight());
 }
-function render() {
+function render(anim) {
   if (!S && view.name !== 'who' && view.name !== 'idle') view = { name: 'who', p: {} };
   setAmbient();
   var f = SCREENS[view.name] || SCREENS.today;
   $app.innerHTML = f(view.p) + (sheet ? '<div class="overlay" data-a="closeSheet"><div class="sheet" data-stop="1">' + sheet.html + '</div></div>' : '');
   fixGaps($app);
+  if (anim && $app.firstElementChild) $app.firstElementChild.classList.add('enter');
   $toast.classList.toggle('ondark', !!document.querySelector('#app .screen.dark'));
   if (view.name === 'breathe') runBreath();
 }
@@ -363,7 +366,8 @@ function fixGaps(root) {
     if (wrap) el.style.marginBottom = (-rg) + 'px';
   }
 }
-function openSheet(html) { sheet = { html: html }; render(); }
+function openSheet(html) { var fresh = !sheet; sheet = { html: html }; render(); if (fresh) { var sh = $app.querySelector('.overlay'); if (sh) sh.classList.add('in'); } }
+function glow() { var a = document.getElementById('ambient'); if (!a) return; a.classList.remove('glow'); void a.offsetWidth; a.classList.add('glow'); setTimeout(function () { a.classList.remove('glow'); }, 3000); }
 function closeSheet() { sheet = null; render(); }
 var toastTimer;
 function toast(msg) { $toast.textContent = msg; $toast.className = 'toast show' + (document.querySelector('#app .screen.dark') ? ' ondark' : ''); clearTimeout(toastTimer); toastTimer = setTimeout(function () { $toast.className = 'toast'; }, 2400); }
@@ -616,7 +620,7 @@ function rvQuestion(q, v) {
 SCREENS.review = function (p) {
   var steps = p.steps || (p.steps = rvSteps()), n = steps.length, step = clamp(p.step || 1, 1, n), cur = steps[step - 1];
   var t = today(), past = typeof cur === 'string' && cur.indexOf('past:') === 0, day = past ? cur.slice(5) : t, v = rvV(p, day);
-  var titles = { reset: 'Tonight was…', 4: 'Your own questions', habits: 'What happened today?', past: past ? (dayName(day) === 'Yesterday' ? 'Yesterday, ' + shortDate(day) : longDate(day)) : '', 1: 'How did today feel?', 2: 'What did today give you?', 3: 'What did today hold?', who5: 'Every two weeks: how have you been?', tomorrow: 'Tomorrow' };
+  var titles = { wk: 'Your week', reset: 'Tonight was…', 4: 'Your own questions', habits: 'What happened today?', past: past ? (dayName(day) === 'Yesterday' ? 'Yesterday, ' + shortDate(day) : longDate(day)) : '', 1: 'How did today feel?', 2: 'What did today give you?', 3: 'What did today hold?', who5: 'Every two weeks: how have you been?', tomorrow: 'Tomorrow' };
   var dots = ''; for (var i = 1; i <= n; i++) dots += '<span class="rdot' + (i === step ? ' on' : i < step ? ' done' : '') + '"></span>';
   var body = '';
   if (past) {
@@ -627,6 +631,8 @@ SCREENS.review = function (p) {
     body = rvHabitRows(t);
   } else if (cur === 'reset') {
     body = rsStepBody(p, t);
+  } else if (cur === 'wk') {
+    body = rsWeekRecap(t);
   } else if (cur === 'who5') {
     var w = p.w5 || (p.w5 = []);
     body = '<span class="muted" style="font-size:16px">Over the last two weeks, how much of the time…</span><div class="card w5grid"><span></span>' +
@@ -636,7 +642,8 @@ SCREENS.review = function (p) {
       }).join('') + '</div><span class="tiny muted">WHO-5 Well-Being Index, World Health Organization (CC BY-NC-SA 3.0 IGO). Five taps every second Sunday.</span>';
   } else if (cur === 'tomorrow') {
     var tm = addDays(t, 1), hs2 = isPaused(tm) ? [] : active(), bed = qPage('bed');
-    body = '<span class="muted" style="font-size:16px">' + longDate(tm) + '. Tap what you want to do. It shows up on Today tomorrow.</span>' +
+    var closedN = Object.keys(S.checkins).filter(function (k) { return S.checkins[k].closed; }).length, lb = ROOT.device.lastBackup;
+    body = rsTomorrowHtml(t) + '<span class="muted" style="font-size:16px">' + longDate(tm) + '. Tap what you want to do. It shows up on Today tomorrow.</span>' +
       (hs2.length ? '<div class="rv-tomorrow">' + hs2.map(function (h) {
         var pl = planned(tm, h.id), lbl = pl ? (typeof pl === 'string' ? pl : (h.flow === 'evening' ? 'Evening planned' : 'Planned')) : 'Plan it';
         return '<button class="card rv-plan' + (pl ? ' on' : '') + '" data-a="rvPlan" data-h="' + h.id + '">' + hicon(h, 40) + '<span class="col gap4" style="align-items:flex-start"><b>' + esc(h.name) + '</b><span class="tiny">' + esc(lbl) + '</span></span></button>';
@@ -644,7 +651,8 @@ SCREENS.review = function (p) {
       (bed.length ? '<span class="kicker" style="margin-top:8px">Before bed</span><div class="rv-tomorrow">' + bed.map(function (q) {
         var on = !!v[q.k];
         return '<button class="card rv-plan' + (on ? ' on' : '') + '" data-a="' + (q.type === 'breathe' && !on ? 'breathe' : 'rvTick') + '" data-k="' + q.k + '"><span class="rv-bi">' + icon(on ? 'check' : q.icon, 22, on ? '#E0956D' : '#CFC6BA', 2) + '</span><span class="col gap4" style="align-items:flex-start"><b>' + q.text + '</b><span class="tiny">' + (on ? 'Done' : q.sub) + '</span></span></button>';
-      }).join('') + '</div>' : '');
+      }).join('') + '</div>' : '') +
+      (closedN >= 3 && (!lb || daysBetween(lb, t) >= 14) ? '<div class="card dkcard" style="flex-direction:row;align-items:center;gap:14px;margin-top:8px"><span class="small grow" style="color:var(--night-ink)">' + (lb ? daysBetween(lb, t) + ' days since your last backup.' : 'No backup yet.') + ' Everything lives only on this tablet.</span><button class="btn sm" data-a="backup">Save a backup</button></div>' : '');
   } else {
     body = qPage(cur).map(function (q) { return rvQuestion(q, v); }).join('');
   }
@@ -732,7 +740,7 @@ SCREENS.week = function (p) {
   });
   return '<div class="screen"><div class="head"><div><div class="sub">' + shortDate(ws) + ' – ' + shortDate(addDays(ws, 6)) + '</div><h1>' + (p.off ? 'Plan next week' : 'This week') + '</h1></div>' +
     '<div style="display:flex;gap:10px;align-items:center"><div class="seg"><button data-a="weekOff" data-v="0"' + (p.off ? '' : ' class="on"') + '>This week</button><button data-a="weekOff" data-v="1"' + (p.off ? ' class="on"' : '') + '>Next week</button></div><button class="btn sm ghost" data-a="pauseSheet">Pause</button></div></div>' +
-    '<div class="row grow"><div class="card grow scroll" style="gap:14px">' + (act.length ? head + rows : '<span class="muted">No habits yet.</span>') +
+    '<div class="row grow"><div class="card grow scroll" style="gap:14px">' + (act.length || S.reset ? head + rows + rsWeekRow(ws, cols) : '<span class="muted">No habits yet.</span>') +
     '<span class="tiny muted mt-auto" style="display:flex;gap:8px;align-items:center">' + icon('moon', 16, '#6E675F') + 'Tap a day to plan it. Cues follow your plan and get quieter as a habit sticks. Each habit has its skips for the month.</span></div>' +
     '<div class="col side"><div class="card" style="gap:8px"><span class="kicker">Last week</span>' + (last || '<span class="small muted">Nothing yet.</span>') + '</div>' +
     (due ? '<div class="card" style="gap:8px"><b style="font-size:15px">Two-week check-in is due</b><button class="btn sm" data-a="srbai" data-h="' + due.id + '" style="background:var(--moss-tint);color:var(--ink)">4 quick questions, under a minute</button></div>' : '') +
@@ -816,9 +824,11 @@ SCREENS.progress = function () {
     weeksCard = '<div class="card grow" style="gap:12px"><span class="kicker">' + esc(first.name) + ' per week</span><div style="display:flex;align-items:baseline;gap:10px"><span style="font-size:42px;font-weight:700;letter-spacing:-1px;color:' + COLOR[first.color] + '">' + all + '</span><span class="small muted">in total' + (tot ? ' · goal met ' + met + ' of ' + plural(tot, 'week', 'weeks') : ' · first week') + '</span></div>' +
       '<div style="flex:1;position:relative;display:flex;align-items:flex-end;gap:10px;border-bottom:1px solid #E2DACF;min-height:80px"><div style="position:absolute;left:0;right:0;bottom:' + Math.round(n / maxV * 100) + '%;border-top:1.5px dashed #C9BDAE"></div><span class="tiny muted" style="position:absolute;right:0;bottom:' + Math.round(n / maxV * 100) + '%;font-weight:600">goal ' + n + '</span>' + bars + '</div><div class="tiny muted" style="display:flex;gap:10px">' + labels + '</div></div>';
   }
+  if (S.reset) weeksCard = rsProgressCard();
   // what filled the evenings
   var byChoice = {}, mins = 0;
   eveningLogs(addDays(ws0, -7 * 5)).forEach(function (l) { var c = l.option || 'Other'; byChoice[c] = byChoice[c] || { n: 0, m: 0 }; byChoice[c].n++; byChoice[c].m += l.minutes || 0; mins += l.minutes || 0; });
+  if (S.reset) Object.keys(S.reset.nights).forEach(function (k) { (S.reset.nights[k].did || []).forEach(function (c) { byChoice[c] = byChoice[c] || { n: 0, m: 0 }; byChoice[c].n++; }); });
   var keys = Object.keys(byChoice).sort(function (a, b) { return byChoice[b].n - byChoice[a].n; }).slice(0, 5), top = keys.length ? byChoice[keys[0]].n : 1;
   var rated = eveningLogs(addDays(ws0, -7 * 5)).filter(function (l) { return l.rating; }), good = rated.filter(function (l) { return l.rating >= 2; }).length;
   var fill = '<div class="card grow" style="gap:12px"><span class="kicker">What filled those evenings</span>' + (keys.length ? keys.map(function (k) {
@@ -952,7 +962,7 @@ SCREENS.habits = function () {
     '<button class="btn" data-a="rsNewGo">' + (S.reset ? 'Your Reset' : 'Start a Reset') + '</button>' +
     (xt.length < EXTRA_SLOTS ? '<button class="btn" data-a="newHabit" data-extra="1">' + icon('plus', 20, '#3B3631', 2) + 'New extra</button>' : '') +
     (act.length < MAIN_SLOTS ? '<button class="btn clay" data-a="newHabit">' + icon('plus', 20, '#fff', 2) + 'New habit</button>' : '') + '</div></div>' +
-    '<div class="col grow scroll">' + list(act, 'Main habits · the ones you are building') + list(xt, 'Extras · on top of your ' + MAIN_SLOTS) + list(established(), 'Established') + list(S.habits.filter(function (h) { return h.archived; }), 'Archived') +
+    '<div class="col grow scroll">' + list(act, 'Main habits · the ones you are building') + list(xt, 'Extras · on top of your ' + MAIN_SLOTS) + list(S.habits.filter(function (h) { return h.resting && !h.archived; }), 'Resting while your Reset runs') + list(established(), 'Established') + list(S.habits.filter(function (h) { return h.archived; }), 'Archived') +
     (S.habits.length ? '' : '<span class="muted">No habits yet.</span>') + '</div>' + nav('habits') + '</div>';
 };
 
@@ -1012,7 +1022,7 @@ SCREENS.settings = function () {
   var ps = { yes: 'Permanent. The browser won\'t clear it on its own.', no: 'Best effort. Add the app to the home screen and open it from there, then check again.', unsupported: 'This browser can\'t confirm it. Use backups.', unknown: 'Checking…' }[persistState];
   var bd = ROOT.device.lastBackup ? 'Last backup ' + shortDate(ROOT.device.lastBackup) : 'No backup yet';
   function tog(key, on, label, sub) { return '<div class="between"><div class="col gap4"><b style="font-size:16px">' + label + '</b>' + (sub ? '<span class="tiny muted">' + sub + '</span>' : '') + '</div><div class="seg"><button data-a="tog" data-k="' + key + '" data-v="1"' + (on ? ' class="on"' : '') + '>On</button><button data-a="tog" data-k="' + key + '" data-v="0"' + (on ? '' : ' class="on"') + '>Off</button></div></div>'; }
-  return '<div class="screen"><div class="head"><div><div class="sub">Everything stays on this tablet</div><h1>Settings</h1></div></div>' +
+  return '<div class="screen"><div class="head"><div><div class="sub">' + APP_VERSION + ' · Everything stays on this tablet</div><h1>Settings</h1></div></div>' +
     '<div class="row grow"><div class="card grow scroll" style="gap:16px">' +
     tog('easy', S.set.easy, 'Easy mode', 'For rough patches. Tiny versions count in full, cues stay quiet.') +
     '<div class="between"><div class="col gap4"><b style="font-size:16px">Pause</b><span class="tiny muted">' + (isPaused() ? 'Paused until ' + shortDate(S.set.pausedUntil) : 'Holidays, illness. Nothing counts as missed.') + '</span></div>' + (isPaused() ? '<button class="btn sm" data-a="resume">Resume now</button>' : '<button class="btn sm" data-a="pauseSheet">Pause…</button>') + '</div>' +
@@ -1021,12 +1031,14 @@ SCREENS.settings = function () {
     '<div class="between"><div class="col gap4"><b style="font-size:16px">Close the day</b><span class="tiny muted">A five-minute round each night: habits, how the day felt, tomorrow. All taps.</span></div><div style="display:flex;gap:8px;align-items:center"><button class="btn sm" data-a="qSheet">Questions…</button><div class="seg"><button data-a="tog" data-k="checkin" data-v="1"' + (S.set.checkin ? ' class="on"' : '') + '>On</button><button data-a="tog" data-k="checkin" data-v="0"' + (S.set.checkin ? '' : ' class="on"') + '>Off</button></div></div></div>' +
     tog('sound', S.set.sound, 'Sound when logging', '') +
     '<div class="between"><div class="col gap4"><b style="font-size:16px">Night screen</b><span class="tiny muted">The resting screen turns dark and dim between these times. Same for everyone.</span></div><div style="display:flex;gap:8px;align-items:center"><input class="input" type="time" data-dev="nightFrom" value="' + ROOT.device.nightFrom + '" style="width:150px"><span>to</span><input class="input" type="time" data-dev="nightTo" value="' + ROOT.device.nightTo + '" style="width:150px"></div></div>' +
+    '<div class="between"><div class="col gap4"><b style="font-size:16px">Open screens by themselves</b><span class="tiny muted">Off: the tablet stays quiet and waits for you. On: the morning catch-up and new evening habits open on their own.</span></div><div class="seg"><button data-a="devTog" data-k="autoOpen" data-v="1"' + (ROOT.device.autoOpen ? ' class="on"' : '') + '>On</button><button data-a="devTog" data-k="autoOpen" data-v="0"' + (ROOT.device.autoOpen ? '' : ' class="on"') + '>Off</button></div></div>' +
     '<div class="between"><div class="col gap4"><b style="font-size:16px">Chapters</b><span class="tiny muted">Chapter ' + chapterInfo().no + ', started ' + shortDate(S.set.chapterStart) + '.</span></div><div style="display:flex;gap:8px;align-items:center"><div class="stepper"><button data-a="chW" data-v="-1" aria-label="Shorter">−</button><b>' + S.set.chapterWeeks + '</b><button data-a="chW" data-v="1" aria-label="Longer">+</button></div><span class="small muted">weeks</span></div></div>' +
     '<div class="col gap6"><b style="font-size:16px">Your own note</b><input class="input" data-set="pastNote" value="' + esc(S.set.pastNote) + '" placeholder="Optional, e.g. something you learned before. Shown under How you\'ve felt."></div>' +
     '</div><div class="col side scroll"><div class="card" style="gap:10px"><span class="kicker">This person</span><div style="display:flex;align-items:center;gap:12px"><span class="pav sm" style="background:' + PCOLORS[prof().color] + '">' + esc(initial(prof().name)) + '</span><b style="font-size:17px">' + esc(prof().name) + '</b></div>' +
     '<button class="btn sm" data-a="editPersonSheet">Name and colour</button><button class="btn sm" data-a="addPersonSheet">Add a person</button>' + (ROOT.profiles.length > 1 ? '<button class="btn sm ghost" data-a="removePersonAsk">Remove ' + esc(prof().name) + '…</button>' : '') + '</div>' +
     '<div class="card" style="gap:10px"><span class="kicker">Data on this tablet</span><span class="small">Storage: ' + ps + '</span><span class="small muted">' + bd + ' · ' + plural(S.logs.length, 'entry', 'entries') + '</span>' +
     '<button class="btn sm moss" data-a="backup">Save backup file</button><button class="btn sm" data-a="backupText">Show backup as text</button><button class="btn sm" data-a="restoreSheet">Restore a backup</button><button class="btn sm" data-a="earlierSheet">Add earlier data</button>' + (S.earlier ? '<span class="tiny muted">Earlier data added ' + (S.earlier.added ? shortDate(S.earlier.added) : '') + '</span>' : '') + '</div>' +
+    '<div class="card" style="gap:8px"><div class="between"><span class="kicker">Notes for later · alpha</span><button class="btn sm" data-a="noteAdd">+ Note</button></div>' + ((ROOT.device.notes || []).length ? ROOT.device.notes.map(function (n, i) { return '<div class="note"><span class="grow"><span class="tiny muted">' + shortDate(n.d) + (n.who ? ' · ' + esc(n.who) : '') + '</span><br>' + esc(n.t) + '</span><button data-a="noteRm" data-i="' + i + '" aria-label="Remove note">×</button></div>'; }).join('') : '<span class="tiny muted">Things to change after testing. They go into backups too.</span>') + '</div>' +
     '<div class="card" style="gap:8px"><span class="kicker">Start over</span><button class="btn sm ghost" data-a="resetAsk">Erase everyone\'s data…</button></div></div></div>' + nav('settings') + '</div>';
 };
 
@@ -1038,6 +1050,7 @@ function personLines(limit) {         // what each person has on today, shared h
       if (isAway()) { out.push({ who: [p], text: 'Away until ' + WD[weekday(S.set.away.to)], color: PCOLORS[p.color] }); return; }
       if (S.reset && rsLive2(S.reset, t) && S.reset.level !== 'cheer') {
         var rk = 'rs' + S.reset.id, rtx = rsKicker(S.reset, t) + (rsScope(S.reset, t) && rsPhase(S.reset, t).ph !== 'notice' ? (rsPlanned(S.reset, t) === 'tv' && rsPhase(S.reset, t).ph === 'landing' && !rsStrict(S.reset, t) ? ' · screen evening' : ' · screen-free tonight') : '');
+        var rpl = (S.reset.nights[t] || {}).plan; if (rpl && rsScope(S.reset, t)) rtx += ' · ' + rpl;
         if (seen[rk]) seen[rk].who.push(p); else { seen[rk] = { who: [p], text: rtx, color: '#B5532E' }; out.push(seen[rk]); }
       }
       active().forEach(function (h) {
@@ -1116,12 +1129,13 @@ function logResult(h, k, result, extra) {
 var A = {
   go: function (d) { go(d.to, d.h ? { h: d.h } : {}); },
   closeSheet: function () { closeSheet(); },
-  wake: function () { go(ROOT.profiles.length > 1 || !S ? 'who' : 'today'); },
+  wake: function () { if (ROOT.profiles.length > 1 || !S) go('who'); else A.pickProfile({ id: ROOT.profiles[0].id }); },
   toIdle: function () { go('idle'); },
   pickProfile: function (d) {
     useProfile(d.id); save();
     var t = today(), nowM = minutesNow();
     if (S.session) { go('evening'); return; }
+    if (S.set.checkin && !dayClosed(t) && (nowM >= 20 * 60 || nowM < DAY_START_H * 60)) { go('review'); return; }
     if (nowM >= 5 * 60 && nowM < 14 * 60 && pendingYesterday().length && !S.morningShown[t] && !isPaused()) { S.morningShown[t] = 1; save(); go('morning'); return; }
     go('today');
   },
@@ -1315,7 +1329,7 @@ var A = {
     if (p.only === 'catch') { A.rvKeep(); A.rvClosePast(p); toast('All filled in. Thank you.'); go('today'); return; }
     A.rvKeep(); var t = today(), c = S.checkins[t] = S.checkins[t] || {}, m = minutesNow();
     c.closed = true; c.closedAt = m < DAY_START_H * 60 ? m + 1440 : m;     // after midnight counts as late, not early
-    save(); chime(); toast('Day closed. Sleep well.'); go('idle');
+    save(); chime(); toast('Day closed. Sleep well.'); go('idle'); glow();
   },
   rvTick: function (d) { var v = rvV(view.p, today()); v[d.k] = v[d.k] ? undefined : 1; A.rvKeep(); render(); },
   w5Val: function (d) { var w = view.p.w5; w[+d.q] = w[+d.q] === +d.v ? undefined : +d.v; render(); },
@@ -1533,7 +1547,7 @@ function tick() {
   if (view.name === 'idle') { if (lastMin !== now) updateIdle(); lastMin = now; }
   if (!S) { if (view.name === 'who' && ROOT.profiles.length && Date.now() - lastTouch > ROOT.device.idleSec * 1000) go('idle'); return; }
   // morning catch-up and strong evening cue open by themselves only for one person, or on that person's own screen
-  if (!typing && ((solo && view.name === 'idle') || view.name === 'today')) {
+  if (!typing && ROOT.device.autoOpen && ((solo && view.name === 'idle') || view.name === 'today')) {
     var nowM = minutesNow();
     if (nowM >= 5 * 60 && nowM < 12 * 60 && pendingYesterday().length && !S.morningShown[t] && !isPaused()) { S.morningShown[t] = 1; save(); go('morning'); return; }
     // strong evening cue: opens Tonight once, at the cue time, while the habit is new
@@ -1601,14 +1615,18 @@ function ideaLib() {
 function rsNew() {
   var t = today(), wd = weekday(t);
   return {
-    id: uid(), created: t, start: wd === 0 ? t : addDays(t, 7 - wd), noticeWeeks: 1, resetWeeks: 3, landWeeks: 3, goal: 2, rest: 1, weekends: 'free', why: '',
+    id: uid(), created: t, start: wd === 0 ? t : addDays(t, 7 - wd), noticeWeeks: 0, resetWeeks: 3, landWeeks: 4, goal: 2, rest: 1, freeDays: [5, 6], baseline: null, why: '', treat: '',
+    offDates: [], ifWhen: RS_WHEN[0], ifThen: RS_THEN[0],
     rules: [{ t: 'No TV, films or series', on: true }, { t: 'Phone parked after dinner', on: true }, { t: 'Dinner at the table', on: true }, { t: 'No YouTube', on: false }, { t: 'No alcohol on weekdays', on: false }],
+    friction: [{ t: 'Unplug the TV', done: false }, { t: 'Remote in a drawer', done: false }, { t: 'Log out of the streaming apps', done: false }, { t: 'Phone charger out of the living room', done: false }],
     easy: ['Bath with a book', 'Jigsaw, music on', 'Read fiction in bed early', 'Stretch on the floor'],
     did: ['Board game', 'Read', 'Talked', 'Made something', 'Bath', 'Early night'],
     pulls: ['Tired', 'Stressed', 'Nothing planned', 'Bored', 'Just habit'],
     members: [ROOT.current], starter: ROOT.current, level: 'all', nights: {}, plan: {}, strict: null
   };
 }
+var RS_WHEN = ['The little one\'s asleep and I\'m tired', 'Dinner is done', 'I sit down on the sofa', 'I feel the pull'];
+var RS_THEN = ['Kettle on, then pick from my easy list', 'Set out tonight\'s thing on the table', 'Run a bath and bring a book', 'Go straight to the hobby table'];
 function rsMirror(fn) {
   var r = S.reset; if (!r) return;
   (r.members || []).forEach(function (pid) {
@@ -1626,7 +1644,12 @@ function rsPhase(r, k) {
   return { ph: 'done' };
 }
 function rsLive2(r, k) { var ph = rsPhase(r, k).ph; return ph === 'notice' || ph === 'reset' || ph === 'landing'; }
-function rsScope(r, k) { return r.weekends === 'included' || (S.set.flexDays || []).indexOf(weekday(k)) < 0; }
+function rsFree(r) { return r.freeDays || (r.weekends === 'included' ? [] : (S.set.flexDays || [])); }   // evenings where TV is allowed
+function rsFreeNames(r) { var f = rsFree(r).slice().sort(); return f.length ? f.map(function (i) { return WD[i].slice(0, 3); }).join(', ') : ''; }
+function rsScope(r, k) { return rsFree(r).indexOf(weekday(k)) < 0 && (r.offDates || []).indexOf(k) < 0 && !isAway(k) && !isPaused(k); }
+function rsEnd(r) { return addDays(r.start, rsLen(r) - 1); }
+function rsWord(s, k) { return k === today() ? s : s.replace(/^Tonight/, 'Tomorrow').replace(/ tonight/g, ' tomorrow'); }
+function rsOptions(r) { var a = []; r.did.concat(r.easy).forEach(function (x) { if (a.indexOf(x) < 0) a.push(x); }); return a; }
 function rsPlanned(r, k) { var w = r.plan[weekStart(k)]; return w ? w[k] : null; }
 function rsStrict(r, k) { return !!(r.strict && k <= r.strict && rsPhase(r, k).ph === 'landing'); }
 function rsWeekNights(r, k, cls, skip) {
@@ -1648,7 +1671,7 @@ function rsTonight(r, k) {
   if (P.ph === 'before') return 'Starts ' + (daysBetween(k, r.start) === 1 ? 'tomorrow' : WD[weekday(r.start)] + ' ' + shortDate(r.start)) + '. Get the house ready.';
   if (P.ph === 'done') return 'Done. See how it went.';
   if (P.ph === 'notice') return 'Notice week: live as usual. One tap tonight.';
-  if (!rsScope(r, k)) return 'Weekend, so free. Planned film nights are fine.';
+  if (!rsScope(r, k)) return isAway(k) ? 'You\'re away. Nothing counts.' : 'A free evening. Planned film nights are fine.';
   if (P.ph === 'reset') return 'Tonight is a screen-free evening.';
   if (rsStrict(r, k)) return 'Back to Reset rules tonight. Three strict evenings, then your plan again.';
   var pl = rsPlanned(r, k);
@@ -1680,32 +1703,36 @@ function rsPhaseBar(r, k, dark) {
     return '<div style="flex:' + s[1] + '"><i style="background:' + s[2] + ';opacity:' + (on || cur === 'before' ? 1 : .4) + '"></i><span' + (dark ? ' style="color:var(--night-muted)"' : '') + '>' + s[0] + (s[1] > 1 ? ' · ' + s[1] + ' wks' : '') + '</span></div>';
   }).join('') + (cur !== 'before' && cur !== 'done' ? '<b class="rsmark" style="left:' + pct.toFixed(1) + '%"></b>' : '') + '</div>';
 }
-function rsCraveBars(r) {
-  var t = today(), from = r.start, out = '', n = 0, days = [];
-  for (var k = from; k <= t && n < 60; k = addDays(k, 1), n++) if (rsScope(r, k)) days.push(k);
-  days = days.slice(-28);
-  if (!days.length) return '<span class="small muted">Craving shows here night by night.</span>';
-  var H = [10, 28, 46], C = ['#3F6B4E', '#D9A27F', '#B5532E'];
-  return '<div class="rscrave">' + days.map(function (k) {
-    var x = r.nights[k], c = x && x.crave;
-    return '<span title="' + shortDate(k) + '"><i style="height:' + (c == null ? 4 : H[c]) + 'px;background:' + (c == null ? 'var(--line)' : C[c]) + '"></i></span>';
-  }).join('') + '</div>';
+function rsCraveBars(r, compact, dark) {   // every counted evening of the whole Reset, from day one: colour = what happened, height = craving
+  var t = today(), end = rsEnd(r), days = [], landFrom = addDays(r.start, (r.noticeWeeks + r.resetWeeks) * 7);
+  for (var k = r.start; k <= end; k = addDays(k, 1)) if (rsScope(r, k)) days.push(k);
+  if (!days.length) return '';
+  var C = { free: dark ? '#7FA58A' : '#3F6B4E', chosen: '#D6B062', rest: '#D6B062', drift: dark ? '#D9825B' : '#B5532E' }, H = compact ? [12, 24, 36] : [26, 54, 84];
+  var bars = days.map(function (k, i) {
+    var x = r.nights[k] || {}, fut = k > t, h = fut ? 6 : x.crave != null ? H[x.crave] : x.r ? H[1] : 8, c = fut ? (dark ? '#3E3833' : 'var(--line)') : C[x.r] || (dark ? '#5A534C' : '#CFC6BA');
+    var gapL = i && k >= landFrom && days[i - 1] < landFrom;
+    return '<span class="' + (k === t ? 'today' : '') + '"' + (gapL ? ' style="margin-left:10px"' : '') + ' title="' + shortDate(k) + '"><i style="height:' + h + 'px;background:' + c + '"></i></span>';
+  }).join('');
+  return '<div class="rscrave' + (compact ? ' sm' : '') + '">' + bars + '</div>' +
+    (compact ? '' : '<div class="rslegend"><span><i style="background:#3F6B4E"></i>Screen-free</span><span><i style="background:#D6B062"></i>Chosen</span><span><i style="background:#B5532E"></i>Drifted</span><span class="muted">Taller = stronger craving</span></div>');
 }
 function rsLastCraveFree() {           // from the person's earlier data: when craving went quiet last time
   var e = S.earlier; return e && e.craveGoneDay ? e.craveGoneDay : null;
 }
 function rsCard() {
   var r = S.reset; if (!r) return '';
-  var t = today(), P = rsPhase(r, t), withN = (r.members || []).filter(function (p) { return p !== ROOT.current && ROOT.people[p]; }).map(function (p) { var pr = ROOT.profiles.filter(function (x) { return x.id === p; })[0]; return pr ? pr.name : ''; }).join(', ');
+  var t = today(), P = rsPhase(r, t), x = r.nights[t] || {}, withN = (r.members || []).filter(function (p) { return p !== ROOT.current && ROOT.people[p]; }).map(function (p) { var pr = ROOT.profiles.filter(function (q) { return q.id === p; })[0]; return pr ? pr.name : ''; }).join(', ');
   if (P.ph === 'done') return '<button class="card rs-card done" data-a="go" data-to="resetDone"><span class="kicker moss">Reset · done</span><b class="rs-line">Your Reset is finished. See how it went.</b><span class="small muted">Then decide what stays.</span></button>';
-  var needPlan = (P.ph === 'landing' && !r.plan[weekStart(t)]) || ((weekday(t) >= 5) && rsPhase(r, addDays(weekStart(t), 7)).ph === 'landing' && !r.plan[addDays(weekStart(t), 7)]);
-  var restBtn = P.ph === 'reset' && rsScope(r, t) && r.rest > 0 && !(r.nights[t] && r.nights[t].tap) ? '<button class="btn sm ghost" data-a="rsRest">' + (rsRestLeft(r, t) ? 'Use the rest evening' : 'Rest evening used') + '</button>' : '';
+  var needPlan = (P.ph === 'landing' && !r.plan[weekStart(t)]);
+  var restBtn = P.ph === 'reset' && rsScope(r, t) && r.rest > 0 && !x.tap && rsRestLeft(r, t) ? '<button class="btn sm ghost" data-a="rsRest">Use the rest evening</button>' : '';
   var lvl = r.level === 'cheer' ? '<span class="tiny muted">You\'re cheering ' + esc(withN) + ' on.</span>' : '';
   var invite = r.starter !== ROOT.current && !r.levelSet ? '<div class="col gap6" style="margin-top:4px"><span class="small">' + esc(starterName(r)) + ' started this Reset with you. How are you in?</span><div class="seg">' +
-    [['all', 'All in'], ['free', 'TV-free evenings'], ['cheer', 'Cheering on']].map(function (x) { return '<button data-a="rsLevel" data-v="' + x[0] + '"' + (r.level === x[0] ? ' class="on"' : '') + '>' + x[1] + '</button>'; }).join('') + '</div></div>' : '';
+    [['all', 'All in'], ['free', 'TV-free evenings'], ['cheer', 'Cheering on']].map(function (y) { return '<button data-a="rsLevel" data-v="' + y[0] + '"' + (r.level === y[0] ? ' class="on"' : '') + '>' + y[1] + '</button>'; }).join('') + '</div></div>' : '';
+  var plan = x.plan && rsScope(r, t) ? '<span class="rs-plan">' + icon('check', 16, '#3F6B4E', 2.4) + 'Tonight: ' + esc(x.plan) + (r.treat ? ' · ' + esc(r.treat) : '') + '</span>' : '';
+  var ift = r.ifThen && rsScope(r, t) && P.ph !== 'notice' && P.ph !== 'before' ? '<span class="tiny muted">If ' + esc(lcFirst(r.ifWhen)) + ': ' + esc(lcFirst(r.ifThen)) + '.</span>' : '';
   return '<div class="card rs-card"><div class="between"><span class="kicker clay">' + rsKicker(r, t) + '</span>' + (withN ? '<span class="rs-with">With ' + esc(withN) + '</span>' : '') + '</div>' +
-    '<b class="rs-line">' + rsTonight(r, t) + '</b>' + rsPhaseBar(r, t) + lvl + invite +
-    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px">' + (needPlan ? '<button class="btn sm moss" data-a="rsPlanOpen">Plan the week</button>' : '') + '<button class="btn sm" data-a="go" data-to="reset">Open</button><button class="btn sm ghost" data-a="rsPick">' + icon('dice', 18) + 'Pick for me</button>' + restBtn + '</div></div>';
+    '<b class="rs-line">' + rsTonight(r, t) + '</b>' + plan + ift + rsPhaseBar(r, t) + lvl + invite +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px">' + (needPlan ? '<button class="btn sm moss" data-a="rsPlanOpen">Plan the week</button>' : '') + '<button class="btn sm" data-a="go" data-to="reset">Open</button>' + (rsScope(r, t) && r.level !== 'cheer' ? '<button class="btn sm ghost" data-a="rsIdeas" data-day="' + t + '">' + icon('dice', 18) + (x.plan ? 'Change tonight\'s idea' : 'Need an idea?') + '</button>' : '') + restBtn + '</div></div>';
 }
 function rsPastRow(day) {
   var x = S.reset.nights[day] || {};
@@ -1719,48 +1746,67 @@ SCREENS.reset = function () {
   var t = today(), ws = weekStart(t), scope = 0, free = 0;
   for (var i = 0; i < 7; i++) { var k = addDays(ws, i); if (k > t || !rsScope(r, k)) continue; scope++; if (r.nights[k] && r.nights[k].r === 'free') free++; }
   var drift = rsWeekNights(r, t, 'drift'), P = rsPhase(r, t);
-  var rules = r.rules.filter(function (x) { return x.on; });
+  var rules = r.rules.filter(function (x) { return x.on; }), fr = r.friction || [];
   return '<div class="screen"><div class="head"><div style="display:flex;align-items:center;gap:14px"><button class="iconbtn" data-a="go" data-to="today" aria-label="Back" style="width:44px;height:44px;background:var(--chip2);border:none">' + icon('back', 20, '#24211D', 2) + '</button><div><div class="sub">' + rsKicker(r, t) + '</div><h1>Your Reset</h1></div></div>' +
     '<div style="display:flex;gap:8px">' + (P.ph === 'landing' || P.ph === 'reset' ? '<button class="btn" data-a="rsPlanOpen">Plan the week</button>' : '') + '<button class="btn clay" data-a="rsEdit">Change the Reset</button></div></div>' +
     '<div class="row grow"><div class="card grow" style="gap:14px">' +
     '<b style="font-size:26px;letter-spacing:-.4px;line-height:1.2">' + rsTonight(r, t) + '</b>' + rsPhaseBar(r, t) +
-    '<div class="between" style="margin-top:6px"><span style="font-weight:700">Screen craving, night by night</span><span class="tiny muted">tall = strong</span></div>' + rsCraveBars(r) +
-    '<div class="rsstats"><div><b>' + free + '<span> of ' + scope + '</span></b><span>screen-free this week</span></div><div><b>' + drift + '</b><span>drifted this week</span></div>' +
+    '<div class="between" style="margin-top:6px"><span style="font-weight:700">Every evening of your Reset</span><span class="tiny muted">' + shortDate(r.start) + ' – ' + shortDate(rsEnd(r)) + '</span></div>' + rsCraveBars(r) +
+    '<div class="rsstats mt-auto"><div><b>' + free + '<span> of ' + scope + '</span></b><span>screen-free this week</span></div><div><b>' + drift + '</b><span>drifted this week</span></div>' +
     (P.ph === 'reset' && r.rest ? '<div><b>' + rsRestLeft(r, t) + '</b><span>rest evening left</span></div>' : P.ph === 'landing' ? '<div><b>' + r.goal + '</b><span>your weekly goal</span></div>' : '') + '</div>' +
     (r.why ? '<div class="rswhy">“' + esc(r.why) + '”</div>' : '') + '</div>' +
     '<div class="col side scroll"><div class="card" style="gap:10px"><span class="kicker">The rules</span>' + (rules.length ? rules.map(function (x) { return '<span class="rsrule">' + icon('check', 16, '#B5532E', 2.4) + esc(x.t) + '</span>'; }).join('') : '<span class="small muted">No rules on. Add some under Change the Reset.</span>') +
-    '<span class="tiny muted">' + (r.weekends === 'free' ? 'Weekends and your flex days are free.' : 'Every day counts, weekends too.') + (r.rest ? ' ' + plural(r.rest, 'rest evening', 'rest evenings') + ' a week while resetting.' : '') + '</span></div>' +
+    '<span class="tiny muted">' + (rsFreeNames(r) ? 'Free evenings: ' + rsFreeNames(r) + '.' : 'Every evening counts.') + ((r.offDates || []).length ? ' ' + plural(r.offDates.length, 'day off', 'days off') + '.' : '') + (r.rest ? ' ' + plural(r.rest, 'rest evening', 'rest evenings') + ' a week while resetting.' : '') + '</span></div>' +
+    (r.ifThen ? '<div class="card" style="gap:6px"><span class="kicker">Your plan for the hard moment</span><span style="font-size:16px;line-height:1.4"><b>If</b> ' + esc(lcFirst(r.ifWhen)) + ',<br><b>then</b> ' + esc(lcFirst(r.ifThen)) + '.</span></div>' : '') +
+    (fr.length ? '<div class="card" style="gap:8px"><span class="kicker">Make TV harder to reach</span>' + fr.map(function (x, i) { return '<button class="rsfric' + (x.done ? ' on' : '') + '" data-a="rsFricTog" data-i="' + i + '"><span>' + (x.done ? icon('check', 15, '#fff', 2.6) : '') + '</span>' + esc(x.t) + '</button>'; }).join('') + '</div>' : '') +
     '<div class="card" style="gap:10px"><span class="kicker">Tired? Your easy list</span>' + chipEditor('rs.easyLive') + '</div>' +
     '<div class="card" style="gap:10px"><span class="kicker">Things you do instead</span>' + chipEditor('rs.didLive') + '</div></div></div>' + nav('') + '</div>';
 };
-
 SCREENS.resetSetup = function (p) {
   var r = p.r, others = ROOT.profiles.filter(function (q) { return q.id !== ROOT.current; });
-  function step(k, v, min, max) { return '<div class="stepper"><button data-a="rsSet" data-k="' + k + '" data-v="-1" aria-label="Fewer">−</button><b>' + v + '</b><button data-a="rsSet" data-k="' + k + '" data-v="1" aria-label="More">+</button></div>'; }
-  var rules = r.rules.map(function (x, i) {
-    return '<span class="echip toggle' + (x.on ? ' on' : '') + '"><button class="etog" data-a="rsRule" data-i="' + i + '" aria-pressed="' + x.on + '">' + (x.on ? icon('check', 15, '#fff', 2.6) : '') + esc(x.t) + '</button><button data-a="rsRuleRm" data-i="' + i + '" aria-label="Remove ' + esc(x.t) + '">×</button></span>';
-  }).join('') + '<button class="chip add" data-a="rsRuleAdd">+ Add a rule</button>';
+  function step(k, v) { return '<div class="stepper"><button data-a="rsSet" data-k="' + k + '" data-v="-1" aria-label="Fewer">−</button><b>' + v + '</b><button data-a="rsSet" data-k="' + k + '" data-v="1" aria-label="More">+</button></div>'; }
+  function objChips(list, tog, rm, add, addLbl) {
+    return '<div class="wrap echips">' + list.map(function (x, i) {
+      return '<span class="echip' + (tog ? ' toggle' + (x.on ? ' on' : '') : '') + '">' + (tog ? '<button class="etog" data-a="' + tog + '" data-i="' + i + '" aria-pressed="' + !!x.on + '">' + (x.on ? icon('check', 15, '#fff', 2.6) : '') + esc(x.t) + '</button>' : esc(x.t)) + '<button data-a="' + rm + '" data-i="' + i + '" aria-label="Remove ' + esc(x.t) + '">×</button></span>';
+    }).join('') + '<button class="chip add" data-a="' + add + '">+ ' + addLbl + '</button></div>';
+  }
+  function pickOne(opts, cur, action, own) {
+    var all = opts.slice(); if (cur && all.indexOf(cur) < 0) all.push(cur);
+    return '<div class="wrap" style="gap:8px">' + all.map(function (o) { return '<button class="chip' + (o === cur ? ' on' : '') + '" data-a="' + action + '" data-v="' + esc(o) + '">' + esc(o) + '</button>'; }).join('') + '<button class="chip add" data-a="' + own + '">+ Your own</button></div>';
+  }
   var withId = (r.members || []).filter(function (x) { return x !== ROOT.current; })[0] || '';
   var nextMon = (function () { var t = today(), wd = weekday(t); return wd === 0 ? t : addDays(t, 7 - wd); })();
+  var end = rsEnd(r), xmas = [];
+  ['12-24', '12-25', '12-26', '12-31', '01-01'].forEach(function (md) { [r.start.slice(0, 4), String(+r.start.slice(0, 4) + 1)].forEach(function (y) { var k = y + '-' + md; if (k >= r.start && k <= end && rsFree(r).indexOf(weekday(k)) < 0 && (r.offDates || []).indexOf(k) < 0) xmas.push(k); }); });
+  var cands = p.edit ? [] : rsTvHabits();
+  var restIds = p.restIds || (p.restIds = cands.map(function (h) { return h.id; }));
+  var base = '<div class="seg" style="flex-wrap:wrap">' + [0, 1, 2, 3, 4, 5].map(function (n) { return '<button data-a="rsBase" data-v="' + n + '"' + (r.baseline === n ? ' class="on"' : '') + '>' + (n === 5 ? '5+' : n) + '</button>'; }).join('') + '</div>';
   return '<div class="screen"><div class="head"><div style="display:flex;align-items:center;gap:14px"><button class="iconbtn" data-a="go" data-to="' + (p.edit ? 'reset' : 'habits') + '" aria-label="Back" style="width:44px;height:44px;background:var(--chip2);border:none">' + icon('back', 20, '#24211D', 2) + '</button><div><div class="sub">For the harder habits</div><h1>' + (p.edit ? 'Change the Reset' : 'Start a Reset') + '</h1></div></div>' +
     '<span class="small muted" style="max-width:340px;text-align:right">Go further than your goal for a few weeks, then land on the goal on purpose.</span></div>' +
     '<div class="row grow"><div class="col grow scroll" style="gap:12px">' +
-    '<div class="card" style="gap:10px"><span class="kicker">1 · What should still be true in three months?</span><div class="between" style="gap:12px"><b style="font-size:19px;line-height:1.3">At least <span style="color:var(--clay)">' + r.goal + '</span> TV-free ' + (r.weekends === 'free' ? 'weekday ' : '') + 'evenings, every week</b>' + step('goal', r.goal) + '</div></div>' +
-    '<div class="card" style="gap:10px"><span class="kicker">2 · The rules while resetting</span><span class="tiny muted">Tap to switch a rule on or off. Remove any, add your own.</span><div class="wrap echips">' + rules + '</div>' +
-    '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="small" style="font-weight:600">Weekends</span><div class="seg"><button data-a="rsWk" data-v="free"' + (r.weekends === 'free' ? ' class="on"' : '') + '>Free</button><button data-a="rsWk" data-v="included"' + (r.weekends === 'included' ? ' class="on"' : '') + '>Included</button></div><span class="tiny muted">' + (r.weekends === 'free' ? 'Your flex days (' + (S.set.flexDays || []).map(function (i) { return WD[i].slice(0, 3); }).join(', ') + ') stay free.' : 'Every evening counts.') + '</span></div></div>' +
-    '<div class="card" style="gap:10px"><span class="kicker">3 · Your why, in one line</span><input class="input" data-rsf="why" value="' + esc(r.why) + '" placeholder="Why does this matter? Shown on hard evenings." maxlength="120"></div>' +
-    '<div class="card" style="gap:10px"><span class="kicker">4 · Tired evenings: your easy list</span><span class="tiny muted">Pick for me leans on these when energy is low.</span>' + chipEditor('rs.easy') + '</div></div>' +
+    '<div class="card" style="gap:10px"><span class="kicker">1 · What should still be true in three months?</span><div class="between" style="gap:12px"><b style="font-size:19px;line-height:1.3">At least <span style="color:var(--clay)">' + r.goal + '</span> TV-free evenings, every week</b>' + step('goal', r.goal) + '</div>' +
+    '<div class="between" style="gap:12px;flex-wrap:wrap"><span class="small">Before this, TV-free evenings in a normal week</span>' + base + '</div></div>' +
+    '<div class="card" style="gap:10px"><span class="kicker">2 · The rules while resetting</span><span class="tiny muted">Tap to switch a rule on or off. Remove any, add your own.</span>' + objChips(r.rules, 'rsRule', 'rsRuleRm', 'rsRuleAdd', 'Add a rule') +
+    '<div class="col gap6"><span class="small" style="font-weight:600">Free evenings, TV allowed</span><div class="seg" style="align-self:flex-start">' + WD.map(function (w, i) { return '<button data-a="rsFreeDay" data-v="' + i + '"' + (rsFree(r).indexOf(i) >= 0 ? ' class="on"' : '') + '>' + w.slice(0, 3) + '</button>'; }).join('') + '</div><span class="tiny muted">' + (rsFree(r).length ? 'These evenings don\'t count. Planned film nights are fine.' : 'No free evenings: every evening counts.') + '</span></div>' +
+    '<div class="col gap6"><span class="small" style="font-weight:600">Days off</span><span class="tiny muted">Holidays and special evenings that don\'t count.</span><div class="wrap echips">' + (r.offDates || []).map(function (k, i) { return '<span class="echip">' + WD[weekday(k)].slice(0, 3) + ' ' + shortDate(k) + '<button data-a="rsOffRm" data-i="' + i + '" aria-label="Remove ' + shortDate(k) + '">×</button></span>'; }).join('') +
+    (xmas.length ? '<button class="chip add" data-a="rsXmas" data-v="' + xmas.join(',') + '">+ Christmas and New Year</button>' : '') + '<button class="chip add" data-a="rsOffAdd">+ Add a date</button></div></div></div>' +
+    '<div class="card" style="gap:10px"><span class="kicker">3 · Your plan for the hard moment</span><span class="tiny muted">Decided now, so you don\'t have to decide when you\'re tired.</span><span class="small" style="font-weight:700">If…</span>' + pickOne(RS_WHEN, r.ifWhen, 'rsIfWhen', 'rsIfWhenOwn') + '<span class="small" style="font-weight:700">then I…</span>' + pickOne(RS_THEN.concat(r.easy.slice(0, 2)), r.ifThen, 'rsIfThen', 'rsIfThenOwn') + '</div>' +
+    '<div class="card" style="gap:10px"><span class="kicker">4 · Make TV harder to reach</span><span class="tiny muted">Do these on day one. A little effort in the way beats willpower.</span>' + objChips(r.friction || [], null, 'rsFricRm', 'rsFricAdd', 'Add your own') + '</div>' +
+    '<div class="card" style="gap:10px"><span class="kicker">5 · Your why, and a treat</span><input class="input" data-rsf="why" value="' + esc(r.why) + '" placeholder="Why does this matter? Shown when you drift." maxlength="120"><input class="input" data-rsf="treat" value="' + esc(r.treat || '') + '" placeholder="A treat only for screen-free evenings, e.g. the good tea" maxlength="60"></div>' +
+    '<div class="card" style="gap:10px"><span class="kicker">6 · Tired evenings: your easy list</span><span class="tiny muted">Pick for me leans on these late in the evening.</span>' + chipEditor('rs.easy') + '</div></div>' +
     '<div class="col side scroll" style="width:360px;gap:12px"><div class="card" style="gap:12px"><span class="kicker">How it runs · ' + plural(r.noticeWeeks + r.resetWeeks + r.landWeeks, 'week', 'weeks') + '</span>' + rsPhaseBar(r, addDays(r.start, -1)) +
+    '<span class="tiny muted">' + shortDate(r.start) + ' – ' + shortDate(end) + '</span>' +
     '<div class="between"><span class="small">Notice week first</span><div class="seg"><button data-a="rsNotice" data-v="1"' + (r.noticeWeeks ? ' class="on"' : '') + '>Yes</button><button data-a="rsNotice" data-v="0"' + (r.noticeWeeks ? '' : ' class="on"') + '>Skip</button></div></div>' +
     '<div class="between"><span class="small">Reset weeks</span>' + step('resetWeeks', r.resetWeeks) + '</div>' +
     '<div class="between"><span class="small">Landing weeks</span>' + step('landWeeks', r.landWeeks) + '</div>' +
     '<div class="between"><span class="small">Rest evenings a week<br><span class="tiny muted">Decided ahead, never a drift</span></span>' + step('rest', r.rest) + '</div></div>' +
+    (cands.length ? '<div class="card" style="gap:10px"><span class="kicker">Habits that overlap</span><span class="tiny muted">They rest while the Reset runs, so nothing is asked twice. They come back at the end with your new goal.</span>' + cands.map(function (h) { var on = restIds.indexOf(h.id) >= 0; return '<button class="chip' + (on ? ' on' : '') + '" data-a="rsRestHab" data-v="' + h.id + '" style="align-self:flex-start">' + (on ? icon('check', 15, '#8E3F21', 2.6) : '') + 'Rest “' + esc(h.name) + '”</button>'; }).join('') + '</div>' : '') +
     (others.length && !p.edit ? '<div class="card" style="gap:10px"><span class="kicker">Who\'s in</span><div class="seg" style="flex-wrap:wrap"><button data-a="rsWith" data-v=""' + (withId ? '' : ' class="on"') + '>Just me</button>' + others.map(function (q) { return '<button data-a="rsWith" data-v="' + q.id + '"' + (withId === q.id ? ' class="on"' : '') + '>With ' + esc(q.name) + '</button>'; }).join('') + '</div>' +
       (withId ? '<span class="tiny muted">It shows up on their profile too, and they pick their own level: all in, TV-free evenings, or cheering you on.</span>' : '') + '</div>' : '') +
     (p.edit ? '' : '<div class="card" style="gap:10px"><span class="kicker">Start</span><div class="seg"><button data-a="rsStart" data-v="' + nextMon + '"' + (r.start === nextMon ? ' class="on"' : '') + '>' + (nextMon === today() ? 'Today, Monday' : 'Monday ' + shortDate(nextMon)) + '</button>' + (nextMon !== today() ? '<button data-a="rsStart" data-v="' + today() + '"' + (r.start === today() ? ' class="on"' : '') + '>Today</button>' : '') + '</div></div>') +
     '<button class="btn lg clay" data-a="rsSave">' + (p.edit ? 'Save changes' : 'Start the Reset') + '</button>' + (p.edit ? '<button class="btn ghost" data-a="rsEndAsk">End the Reset early…</button>' : '') + '</div></div></div>';
 };
-
+function rsTvHabits() { return active().filter(function (h) { return h.icon === 'tv' || /\btv\b|screen/i.test(h.name); }); }
 SCREENS.resetPlan = function (p) {
   var r = S.reset; if (!r) return SCREENS.today();
   var ws = p.ws, draft = p.plan || (p.plan = JSON.parse(JSON.stringify(r.plan[ws] || rsDefaultPlan(r, ws)))), free = 0, scope = 0, t = today();
@@ -1768,7 +1814,7 @@ SCREENS.resetPlan = function (p) {
   for (var i = 0; i < 7; i++) {
     var k = addDays(ws, i), inS = rsScope(r, k), v = draft[k], past = k < t;
     if (inS) { scope++; if (v === 'free') free++; }
-    tiles += !inS ? '<div class="pt wk"><b>' + WD[i].slice(0, 3) + '</b><span>Weekend · free</span></div>'
+    tiles += !inS ? '<div class="pt wk"><b>' + WD[i].slice(0, 3) + '</b><span>Free evening</span></div>'
       : '<button class="pt ' + (v === 'free' ? 'free' : 'tv') + (past ? ' past' : '') + '" data-a="rsPlanTog" data-k="' + k + '"' + (past ? ' disabled' : '') + '><b>' + WD[i].slice(0, 3) + '</b>' + icon(v === 'free' ? 'tvoff' : 'screen', 22) + '<span>' + (v === 'free' ? 'TV-free' : 'Screen evening') + '</span></button>';
   }
   var last = r.plan[addDays(ws, -7)];
@@ -1793,44 +1839,117 @@ function rsStats(r, from, to) {
   var cr = avg(s.crave), cl = avg(s.closed);
   return { free: round1(s.free / wks), drift: round1(s.drift / wks), crave: cr == null ? '—' : cr < 0.5 ? 'mostly none' : cr < 1.3 ? 'some' : 'strong most nights', mood: avg(s.mood) == null ? '—' : round1(avg(s.mood)), closed: cl == null ? '—' : pad(Math.floor(cl / 60) % 24) + ':' + pad(Math.round(cl % 60)), any: s.crave.length + s.free + s.drift };
 }
+function rsTomorrowHtml(t) {           // in Close the day: decide tomorrow evening tonight, while you're not tired
+  var r = S.reset; if (!r || r.level === 'cheer') return '';
+  var tm = addDays(t, 1), P = rsPhase(r, tm); if (P.ph === 'done') return '';
+  var x = r.nights[tm] || {}, inS = rsScope(r, tm), tvPlanned = P.ph === 'landing' && !rsStrict(r, tm) && rsPlanned(r, tm) === 'tv';
+  var fr = (r.friction || []).map(function (y, i) { return y.done ? '' : '<button class="chip" data-a="rsFricTog" data-i="' + i + '">' + esc(y.t) + '</button>'; }).join('');
+  var pick = inS && !tvPlanned && P.ph !== 'notice' ? '<span class="small" style="font-weight:700">What will you do tomorrow evening?</span><div class="wrap" style="gap:8px">' + rsOptions(r).map(function (o) { return '<button class="chip' + (x.plan === o ? ' on' : '') + '" data-a="rsPlanPick" data-day="' + tm + '" data-v="' + esc(o) + '">' + esc(o) + '</button>'; }).join('') +
+    '<button class="chip add" data-a="rsPickFor" data-day="' + tm + '">' + icon('dice', 16) + 'Pick for me</button><button class="chip add" data-a="rsIdeas" data-day="' + tm + '" data-lib="1">More ideas</button></div>' : '';
+  return '<div class="card rstm"><div class="between"><span class="kicker clay">Tomorrow evening · ' + rsKicker(r, tm) + '</span>' + (r.treat && pick ? '<span class="tiny muted">Treat: ' + esc(r.treat) + '</span>' : '') + '</div>' +
+    '<b style="font-size:19px">' + rsWord(rsTonight(r, tm), tm) + '</b>' + pick +
+    (r.ifThen && inS && !tvPlanned && P.ph !== 'notice' && P.ph !== 'before' ? '<span class="small muted">If ' + esc(lcFirst(r.ifWhen)) + ': ' + esc(lcFirst(r.ifThen)) + '.</span>' : '') +
+    (fr && (P.ph === 'before' || P.ph === 'reset' || P.ph === 'notice') ? '<span class="small" style="font-weight:700;margin-top:4px">Make TV harder to reach · tap when done</span><div class="wrap" style="gap:8px">' + fr + '</div>' : '') + '</div>';
+}
+function rsWeekRecap(t) {                // Sunday: the week that was, and the week ahead
+  var ws = weekStart(t), lws = addDays(ws, -7), out = '', r = S.reset;
+  function moodAvg(from) { var a = []; for (var i = 0; i < 7; i++) { var c = S.checkins[addDays(from, i)]; if (c && c.mood != null) a.push(c.mood); } return a.length ? round1(a.reduce(function (x, y) { return x + y; }, 0) / a.length) : null; }
+  var m = moodAvg(ws), lm = moodAvg(lws), hs = active();
+  var left = '<div class="card dkcard col" style="gap:10px;flex:1"><span class="kicker" style="color:var(--night-muted)">This week</span>' +
+    hs.map(function (h) { var c = weekCount(h.id, ws), n = goalN(h); return '<div class="between"><span>' + esc(h.name) + '</span><b style="color:' + (c >= n ? '#9DB8A4' : 'var(--night-ink)') + '">' + c + ' of ' + n + '</b></div>'; }).join('');
+  if (r && r.level !== 'cheer' && rsPhase(r, ws).ph !== 'before') {
+    var sc = 0, fr = 0, dr = 0, cr = [];
+    for (var i = 0; i < 7; i++) { var k = addDays(ws, i); if (!rsScope(r, k)) continue; sc++; var x = r.nights[k] || {}; if (x.r === 'free') fr++; if (x.r === 'drift') dr++; if (x.crave != null) cr.push(x.crave); }
+    var ca = cr.length ? cr.reduce(function (a, b) { return a + b; }, 0) / cr.length : null;
+    left += '<div class="between"><span>Screen-free evenings</span><b>' + fr + ' of ' + sc + '</b></div><div class="between"><span>Drifted</span><b>' + dr + '</b></div>' + (ca != null ? '<div class="between"><span>Craving</span><b>' + (ca < 0.5 ? 'mostly none' : ca < 1.3 ? 'some' : 'strong') + '</b></div>' : '');
+  }
+  left += m != null ? '<div class="between"><span>Mood</span><b>' + m + (lm != null ? ' <span style="font-weight:500;color:var(--night-muted)">(' + (m >= lm ? 'up from ' : 'down from ') + lm + ')</span>' : '') + '</b></div>' : '';
+  left += '</div>';
+  var right = '';
+  if (r && r.level !== 'cheer') {
+    var nws = addDays(ws, 7), P = rsPhase(r, nws);
+    if (P.ph === 'landing') {
+      var plan = r.plan[nws] || rsDefaultPlan(r, nws), f = 0, tiles = '';
+      for (var j = 0; j < 7; j++) { var d = addDays(nws, j), inS = rsScope(r, d), v = plan[d]; if (inS && v === 'free') f++;
+        tiles += inS ? '<button class="pt sm ' + (v === 'free' ? 'free' : 'tv') + '" data-a="rsWeekTog" data-k="' + d + '"><b>' + WD[j].slice(0, 3) + '</b>' + icon(v === 'free' ? 'tvoff' : 'screen', 18) + '</button>' : '<div class="pt sm wk"><b>' + WD[j].slice(0, 3) + '</b><span>Free</span></div>'; }
+      right = '<div class="card dkcard col" style="gap:10px;flex:1.3"><span class="kicker" style="color:var(--night-muted)">Next week · ' + rsKicker(r, nws) + '</span><span class="small" style="color:var(--night-ink)">Tap to choose your screen evenings. ' + f + ' TV-free planned, goal ' + r.goal + '.</span><div class="ptiles sm">' + tiles + '</div></div>';
+    } else if (P.ph === 'reset' || P.ph === 'notice') right = '<div class="card dkcard col" style="gap:8px;flex:1.3"><span class="kicker" style="color:var(--night-muted)">Next week · ' + rsKicker(r, nws) + '</span><b style="font-size:18px">' + (P.ph === 'reset' ? 'Every counted evening is screen-free' + (r.rest ? ', with ' + plural(r.rest, 'rest evening', 'rest evenings') + ' to choose ahead.' : '.') : 'Live as usual, one tap a night.') + '</b>' + rsCraveBars(r, true, true) + '</div>';
+    else if (P.ph === 'done') right = '<div class="card dkcard col" style="gap:8px;flex:1.3"><span class="kicker" style="color:var(--night-muted)">Your Reset is finished</span><b style="font-size:18px">See how it went on Today, then decide what stays.</b></div>';
+  }
+  return '<div class="row grow" style="min-height:0">' + left + right + '</div>';
+}
+function rsWeekRow(ws, cols) {           // the Reset as a row on the Week screen
+  var r = S.reset; if (!r || r.level === 'cheer') return '';
+  var t = today(), cells = '', planned = 0, any = false;
+  for (var i = 0; i < 7; i++) {
+    var k = addDays(ws, i), P = rsPhase(r, k), x = r.nights[k] || {}, inS = rsScope(r, k), past = k < t;
+    if (P.ph === 'before' || P.ph === 'done') { cells += '<span></span>'; continue; }
+    any = true;
+    if (!inS) { cells += '<span class="pcell rsc free">' + ((r.offDates || []).indexOf(k) >= 0 ? 'Day off' : isAway(k) ? 'Away' : 'Free') + '</span>'; continue; }
+    if (x.r) { cells += '<span class="pcell rsc n' + x.r + '">' + { free: 'Kept', drift: 'Drifted', rest: 'Rest', chosen: 'Chosen' }[x.r] + '</span>'; continue; }
+    if (P.ph === 'landing' && !rsStrict(r, k)) {
+      var v = (r.plan[ws] || rsDefaultPlan(r, ws))[k]; if (v === 'free') planned++;
+      cells += '<button class="pcell rsc ' + (v === 'free' ? 'plfree' : 'pltv') + (past ? ' past' : '') + '" data-a="rsWeekTog" data-k="' + k + '"' + (past ? ' disabled' : '') + '>' + (v === 'free' ? 'TV-free' : 'Screen') + '</button>';
+    } else { planned++; cells += '<span class="pcell rsc plfree' + (past ? ' past' : '') + '">TV-free</span>'; }
+  }
+  if (!any) return '';
+  return '<div style="height:1px;background:var(--line)"></div><div class="pgrid" style="grid-template-columns:' + cols + '"><div class="col gap4"><span style="font-size:17px;font-weight:600">Reset</span><span class="tiny" style="font-weight:600;color:var(--clay)">' + (rsPhase(r, ws).ph === 'landing' || rsPhase(r, addDays(ws, 6)).ph === 'landing' ? planned + ' TV-free · goal ' + r.goal : rsKicker(r, ws < t ? t : ws)) + '</span></div>' + cells + '</div>';
+}
+function rsProgressCard() {              // Progress: screen-free evenings per week since the start
+  var r = S.reset; if (!r) return '';
+  var t = today(), ws0 = weekStart(r.start), nW = Math.min(8, daysBetween(ws0, weekStart(t)) / 7 + 1), bars = '', labels = '', total = 0, maxV = 5;
+  var weeks = [];
+  for (var w = 0; w < nW; w++) {
+    var ws = addDays(ws0, 7 * w), f = 0, sc = 0;
+    for (var i = 0; i < 7; i++) { var k = addDays(ws, i); if (k > t || k < r.start || !rsScope(r, k)) continue; sc++; var x = r.nights[k]; if (x && x.r === 'free') f++; }
+    weeks.push({ ws: ws, f: f, sc: sc }); total += f; if (sc > maxV) maxV = sc;
+  }
+  weeks.forEach(function (x, i) {
+    var cur = i === weeks.length - 1;
+    bars += '<div title="' + x.f + ' of ' + x.sc + '" style="flex:1;max-width:56px;height:' + Math.max(3, Math.round(x.f / maxV * 100)) + '%;border-radius:8px 8px 0 0;background:#3F6B4E' + (cur ? ';opacity:.6' : '') + '"></div>';
+    labels += '<span style="flex:1;max-width:56px;text-align:center;white-space:nowrap">' + (cur ? 'Now' : shortDate(x.ws)) + '</span>';
+  });
+  return '<div class="card grow" style="gap:12px"><span class="kicker">Reset · screen-free a week</span><div style="display:flex;align-items:baseline;gap:10px"><span style="font-size:42px;font-weight:700;letter-spacing:-1px;color:#3F6B4E">' + total + '</span><span class="small muted">so far · ' + rsKicker(r, t).toLowerCase() + '</span></div>' +
+    '<div style="flex:1;position:relative;display:flex;align-items:flex-end;gap:10px;border-bottom:1px solid #E2DACF;min-height:80px"><div style="position:absolute;left:0;right:0;bottom:' + Math.round(r.goal / maxV * 100) + '%;border-top:1.5px dashed #C9BDAE"></div><span class="tiny muted" style="position:absolute;right:0;bottom:calc(' + Math.round(r.goal / maxV * 100) + '% + 4px)">goal ' + r.goal + '</span>' + bars + '</div>' +
+    '<div class="tiny muted" style="display:flex;gap:10px">' + labels + '</div><span class="small" style="font-weight:700">Every evening, with craving</span>' + rsCraveBars(r, true) + '</div>';
+}
 SCREENS.resetDone = function (p) {
   var r = S.reset; if (!r) return SCREENS.today();
-  var n = r.noticeWeeks * 7, rs = n + r.resetWeeks * 7, landFrom = addDays(r.start, rs), landTo = addDays(r.start, rsLen(r) - 1);
-  var before = n ? rsStats(r, r.start, addDays(r.start, n - 1)) : rsStats(r, r.start, addDays(r.start, 6)), after = rsStats(r, landFrom, landTo);
+  var n = r.noticeWeeks * 7, rs = n + r.resetWeeks * 7, landFrom = addDays(r.start, rs), landTo = rsEnd(r);
+  var before = n ? rsStats(r, r.start, addDays(r.start, n - 1)) : null, after = rsStats(r, landFrom, landTo);
   var held = 0;
   for (var w = 0; w < r.landWeeks; w++) { var f = 0; for (var i = 0; i < 7; i++) { var k = addDays(landFrom, w * 7 + i), x = r.nights[k]; if (x && x.r === 'free' && rsScope(r, k)) f++; } if (f >= r.goal) held++; }
   var keep = p.keep || (p.keep = []);
   var counts = {}; Object.keys(r.nights).forEach(function (k) { (r.nights[k].did || []).forEach(function (d) { counts[d] = (counts[d] || 0) + 1; }); });
   var cands = r.rules.filter(function (x) { return x.on && !/^no (tv|youtube)/i.test(x.t); }).map(function (x) { return x.t; }).concat(Object.keys(counts).filter(function (d) { return counts[d] >= 3; }).sort(function (a, b) { return counts[b] - counts[a]; }));
   function row(l, a, b) { return '<div class="rsrow"><span>' + l + '</span><span class="muted">' + a + '</span><b>' + b + '</b></div>'; }
-  var good = held >= Math.ceil(r.landWeeks / 2);
+  var good = held >= Math.ceil(r.landWeeks / 2), bFree = before ? before.free + ' a week' : r.baseline != null ? (r.baseline === 5 ? '5+' : r.baseline) + ' a week' : '—';
   return '<div class="screen"><div class="head"><div><div class="sub">Reset · ' + plural(rsLen(r) / 7, 'week', 'weeks') + ' · done</div><h1>' + (good ? 'It landed. ' : 'Not quite yet. ') + 'Your goal held ' + held + ' of ' + r.landWeeks + ' weeks.</h1></div></div>' +
-    '<div class="row grow"><div class="card grow" style="gap:0"><div class="rsrow head"><span></span><span class="kicker">' + (n ? 'Notice week' : 'First week') + '</span><span class="kicker moss">Landing weeks</span></div>' +
-    row('TV-free evenings', before.free + ' a week', after.free + ' a week') + row('Drifted into a screen', before.drift + ' a week', after.drift + ' a week') + row('Screen craving', before.crave, after.crave) + row('Mood, average', before.mood, after.mood) + row('Closed the day by', before.closed, after.closed) +
-    '<span class="tiny muted" style="margin-top:10px">From your own nights. Patterns, not proof.</span></div>' +
+    '<div class="row grow"><div class="card grow" style="gap:0"><div class="rsrow head"><span></span><span class="kicker">Before</span><span class="kicker moss">Landing weeks</span></div>' +
+    row('TV-free evenings', bFree, after.free + ' a week') + row('Drifted into a screen', before ? before.drift + ' a week' : '—', after.drift + ' a week') + row('Screen craving', before ? before.crave : '—', after.crave) + row('Mood, average', before ? before.mood : '—', after.mood) + row('Closed the day by', before ? before.closed : '—', after.closed) +
+    '<span class="small" style="font-weight:700;margin-top:14px">Every evening of the Reset</span>' + rsCraveBars(r) +
+    '<span class="tiny muted" style="margin-top:8px">From your own nights. Patterns, not proof.</span></div>' +
     '<div class="col side scroll" style="width:380px"><div class="card" style="gap:10px"><span class="kicker">Did anything else stick?</span><span class="small muted">Tick what you want to keep. Each becomes an extra, just a tick.</span><div class="wrap">' +
     (cands.length ? cands.map(function (c) { var on = keep.indexOf(c) >= 0; return '<button class="chip' + (on ? ' on moss' : '') + '" data-a="rsKeepTog" data-v="' + esc(c) + '">' + (on ? icon('check', 15, '#fff', 2.6) : '') + esc(c) + '</button>'; }).join('') : '<span class="small muted">Nothing tracked often enough yet.</span>') + '</div></div>' +
     '<div class="card" style="gap:10px"><span class="kicker">What now?</span><button class="btn moss" data-a="rsFinish" data-v="keep">Keep it: ' + r.goal + ' TV-free evenings a week</button><div style="display:flex;gap:8px"><button class="btn grow" data-a="rsFinish" data-v="raise">Raise to ' + (r.goal + 1) + '</button><button class="btn grow" data-a="rsFinish" data-v="again">Go again</button></div><button class="btn ghost" data-a="rsFinish" data-v="end">Just end it</button></div></div></div></div>';
 };
-
-// the one-tap step in Close the day
 function rsStepBody(p, day) {
   var r = S.reset, x = r.nights[day] || {}, P = rsPhase(r, day), tap = x.tap, cls = x.r;
   var chosenSub = P.ph === 'notice' || !rsScope(r, day) ? 'A film night you picked' : P.ph === 'reset' ? (rsRestLeft(r, day) > 0 ? 'Uses your rest evening' : r.rest ? 'Rest evening already used' : 'Counts as drifted while resetting') : rsStrict(r, day) ? 'Strict evenings: counts as drifted' : rsPlanned(r, day) === 'tv' ? 'Planned for tonight' : 'Not planned: counts as drifted';
   function big(v, ic, title, sub) { return '<button class="rsbig' + (tap === v ? ' on' : '') + '" data-a="rsTap" data-v="' + v + '" data-day="' + day + '">' + icon(ic, 24) + '<span><b>' + title + '</b><span>' + sub + '</span></span></button>'; }
   var crave = '<div class="col gap8"><b style="font-size:17px">Screen craving ' + (day === today() ? 'tonight' : 'that evening') + '</b><div class="scale">' + ['None', 'Some', 'Strong'].map(function (o, i) { return '<button' + (x.crave === i ? ' class="on"' : '') + ' data-a="rsCrave" data-v="' + i + '" data-day="' + day + '">' + o + '</button>'; }).join('') + '</div></div>';
   var left = crave, right = '';
-  if (tap === 'free' || !tap) left += '<div class="col gap8"><b style="font-size:17px">What did you do instead?</b><div class="wrap" style="gap:8px">' + r.did.map(function (d) { var on = (x.did || []).indexOf(d) >= 0; return '<button class="chip dkc' + (on ? ' on' : '') + '" data-a="rsDid" data-v="' + esc(d) + '" data-day="' + day + '">' + esc(d) + '</button>'; }).join('') + '<button class="chip add dk" data-a="listAdd" data-l="rs.didLive">+ Add</button></div></div>';
+  var opts = r.did.slice(); if (x.plan && opts.indexOf(x.plan) < 0) opts.unshift(x.plan);
+  if (tap === 'free' || !tap) left += '<div class="col gap8"><b style="font-size:17px">What did you do instead?</b><div class="wrap" style="gap:8px">' + opts.map(function (d) { var on = (x.did || []).indexOf(d) >= 0; return '<button class="chip dkc' + (on ? ' on' : '') + '" data-a="rsDid" data-v="' + esc(d) + '" data-day="' + day + '">' + esc(d) + '</button>'; }).join('') + '<button class="chip add dk" data-a="listAdd" data-l="rs.didLive">+ Add</button></div></div>';
   if (tap === 'drift' || cls === 'drift') left += '<div class="col gap8"><b style="font-size:17px">What pulled you in?</b><div class="wrap" style="gap:8px">' + r.pulls.map(function (d) { var on = (x.pull || []).indexOf(d) >= 0; return '<button class="chip dkc' + (on ? ' on' : '') + '" data-a="rsPull" data-v="' + esc(d) + '" data-day="' + day + '">' + esc(d) + '</button>'; }).join('') + '<button class="chip add dk" data-a="listAdd" data-l="rs.pullsLive">+ Add</button></div></div>';
-  if (cls === 'drift') right = '<span class="kicker" style="color:#9DB8A4">Drifted</span><b style="font-size:18px;line-height:1.35">Drifting is information, not failure.</b>' + (r.why ? '<span class="rswhy dk">“' + esc(r.why) + '”</span>' : '') + (rsStrict(r, addDays(day, 1)) && P.ph === 'landing' ? '<span class="small" style="color:#C9D3CB">Two drifts this week, so the next three evenings go back to Reset rules. Not starting over, just steadying.</span>' : '<span class="small" style="color:#C9D3CB">Your easy list is ready for tomorrow: ' + esc(r.easy.slice(0, 2).join(', ')) + '.</span>');
+  if (cls === 'drift') right = '<span class="kicker" style="color:#9DB8A4">Drifted</span><b style="font-size:18px;line-height:1.35">Drifting is information, not failure.</b>' + (r.why ? '<span class="rswhy dk">“' + esc(r.why) + '”</span>' : '') + (rsStrict(r, addDays(day, 1)) && P.ph === 'landing' ? '<span class="small" style="color:#C9D3CB">Two drifts this week, so the next three evenings go back to Reset rules. Not starting over, just steadying.</span>' : r.ifThen ? '<span class="small" style="color:#C9D3CB">Tomorrow: if ' + esc(lcFirst(r.ifWhen)) + ', ' + esc(lcFirst(r.ifThen)) + '.</span>' : '');
   else if (cls === 'rest') right = '<span class="kicker" style="color:#9DB8A4">Rest evening</span><b style="font-size:18px;line-height:1.35">Chosen, so enjoy it fully.</b><span class="small" style="color:#C9D3CB">' + (r.rest > 1 ? plural(rsRestLeft(r, day), 'rest evening', 'rest evenings') + ' left this week.' : 'Back to screen-free tomorrow.') + '</span>';
   else if (cls === 'free') right = '<span class="kicker" style="color:#9DB8A4">' + (P.ph === 'reset' ? 'Reset day ' + P.d + ' kept' : 'Screen-free') + '</span><b style="font-size:18px;line-height:1.35">' + (P.ph === 'reset' && P.d >= 14 ? 'This is usually where it starts to feel normal.' : 'One more evening that was yours.') + '</b>';
   else if (cls === 'chosen') right = '<span class="kicker" style="color:#9DB8A4">Chosen</span><b style="font-size:18px;line-height:1.35">Planned and chosen. That\'s the whole idea.</b>';
-  else right = '<span class="kicker" style="color:#9DB8A4">' + rsKicker(r, day) + '</span><span class="small" style="color:#C9D3CB;line-height:1.5">' + rsTonight(r, day) + '</span>';
+  else right = '<span class="kicker" style="color:#9DB8A4">' + rsKicker(r, day) + '</span><span class="small" style="color:#C9D3CB;line-height:1.5">' + rsTonight(r, day) + '</span>' + (x.plan ? '<span class="small" style="color:#E9E2D8">Planned: ' + esc(x.plan) + '</span>' : '');
   return '<div class="rsbigs">' + big('free', 'tvoff', 'Screen-free', P.ph === 'reset' ? 'Reset day ' + P.d : 'Screens stayed off') + big('chosen', 'screen', 'Chosen screen', chosenSub) + big('drift', 'screen', 'Drifted into it', 'It just happened') + '</div>' +
     '<div class="row grow" style="min-height:0"><div class="card dkcard grow col" style="gap:14px">' + left + '</div><div class="card rsnote">' + right + '</div></div>';
 }
-
 (function () {
   var X = {
     listAdd: function (d) { var L = LISTS[d.l]; addSheet(L.title, L.ph, '<button class="btn moss" data-a="listSave" data-l="' + d.l + '">Add</button><button class="btn ghost" data-a="listCancel" data-l="' + d.l + '">Cancel</button>'); },
@@ -1888,7 +2007,65 @@ function rsStepBody(p, day) {
     rsRuleRm: function (d) { view.p.r.rules.splice(+d.i, 1); render(); },
     rsRuleAdd: function () { addSheet('Your own rule', 'e.g. No phone on the sofa', '<button class="btn moss" data-a="rsRuleSave">Add</button><button class="btn ghost" data-a="closeSheet">Cancel</button>'); },
     rsRuleSave: function () { var v = listValue(); if (!v) { toast('Type the rule first.'); return; } view.p.r.rules.push({ t: v, on: true }); closeSheet(); },
-    rsWk: function (d) { view.p.r.weekends = d.v; render(); },
+    rsFreeDay: function (d) { var r = view.p.r, a = rsFree(r).slice(), i = a.indexOf(+d.v); if (i >= 0) a.splice(i, 1); else a.push(+d.v); r.freeDays = a.sort(); render(); },
+    rsBase: function (d) { var r = view.p.r; r.baseline = r.baseline === +d.v ? null : +d.v; render(); },
+    rsOffRm: function (d) { view.p.r.offDates.splice(+d.i, 1); render(); },
+    rsOffAdd: function () {
+      var r = view.p.r;
+      openSheet('<span class="kicker">Day off</span><b style="font-size:20px">Which evening doesn\'t count?</b><input class="input" type="date" id="offDate" min="' + r.start + '" max="' + rsEnd(r) + '" style="width:220px"><div style="display:flex;gap:8px"><button class="btn moss" data-a="rsOffSave">Add</button><button class="btn ghost" data-a="closeSheet">Cancel</button></div>');
+    },
+    rsOffSave: function () { var el = document.getElementById('offDate'), r = view.p.r; if (!el || !el.value) { toast('Pick a date first.'); return; } r.offDates = r.offDates || []; if (r.offDates.indexOf(el.value) < 0) r.offDates.push(el.value); r.offDates.sort(); closeSheet(); },
+    rsXmas: function (d) { var r = view.p.r; r.offDates = (r.offDates || []).concat(d.v.split(',')).filter(function (k, i, a) { return a.indexOf(k) === i; }).sort(); toast('Christmas and New Year don\'t count.'); render(); },
+    rsIfWhen: function (d) { view.p.r.ifWhen = d.v; render(); },
+    rsIfThen: function (d) { view.p.r.ifThen = d.v; render(); },
+    rsIfWhenOwn: function () { addSheet('If…', 'e.g. I come home late', '<button class="btn moss" data-a="rsIfOwnSave" data-k="ifWhen">Use it</button><button class="btn ghost" data-a="closeSheet">Cancel</button>'); },
+    rsIfThenOwn: function () { addSheet('…then I', 'e.g. go for a short walk', '<button class="btn moss" data-a="rsIfOwnSave" data-k="ifThen">Use it</button><button class="btn ghost" data-a="closeSheet">Cancel</button>'); },
+    rsIfOwnSave: function (d) { var v = listValue(); if (!v) { toast('Type it first.'); return; } view.p.r[d.k] = v.charAt(0).toUpperCase() + v.slice(1); closeSheet(); },
+    rsFricRm: function (d) { view.p.r.friction.splice(+d.i, 1); render(); },
+    rsFricAdd: function () { addSheet('Make TV harder to reach', 'e.g. Cover the TV with a blanket', '<button class="btn moss" data-a="rsFricSave">Add</button><button class="btn ghost" data-a="closeSheet">Cancel</button>'); },
+    rsFricSave: function () { var v = listValue(); if (!v) { toast('Type it first.'); return; } view.p.r.friction = (view.p.r.friction || []).concat([{ t: v, done: false }]); closeSheet(); },
+    rsFricTog: function (d) {
+      var r = S.reset, x = r.friction[+d.i]; x.done = !x.done;
+      rsMirror(function (y) { if (y.friction && y.friction[+d.i] && y.friction[+d.i].t === x.t) y.friction[+d.i].done = x.done; });
+      save(); render(); if (x.done) toast('Done. One less thing in the way.');
+    },
+    rsRestHab: function (d) { var a = view.p.restIds, i = a.indexOf(d.v); if (i >= 0) a.splice(i, 1); else a.push(d.v); render(); },
+    rsPlanPick: function (d) {
+      var r = S.reset, x = r.nights[d.day] = r.nights[d.day] || {}; x.plan = x.plan === d.v ? undefined : d.v;
+      rsMirror(function (y) { var m = y.nights[d.day] = y.nights[d.day] || {}; m.plan = x.plan; });
+      save(); if (sheet) closeSheet(); else render();
+    },
+    rsPickFor: function (d) {
+      var r = S.reset, day = d.day || today(), prev = r.nights[addDays(day, -1)] || {}, pool = rsOptions(r);
+      var late = day === today() && minutesNow() >= 20 * 60, weights = pool.map(function (o) { return (r.easy.indexOf(o) >= 0 && late ? 3 : 1) * (o === prev.plan || (prev.did || []).indexOf(o) >= 0 ? 0.15 : 1); });
+      var tot = weights.reduce(function (a, b) { return a + b; }, 0), x = Math.random() * tot, pick = pool[0];
+      for (var i = 0; i < pool.length; i++) { x -= weights[i]; if (x <= 0) { pick = pool[i]; break; } }
+      if (pool.length > 1 && pick === (r.nights[day] || {}).plan) pick = pool[(pool.indexOf(pick) + 1) % pool.length];
+      X.rsPlanPick({ day: day, v: pick }); toast('How about: ' + pick + '?');
+    },
+    rsIdeas: function (d) {
+      var r = S.reset, day = d.day || today(), x = r.nights[day] || {}, lib = d.lib;
+      var mine = rsOptions(r), more = ideaLib().filter(function (y) { return mine.indexOf(y.t) < 0; });
+      openSheet('<span class="kicker">' + (day === today() ? 'Tonight' : 'Tomorrow evening') + '</span><b style="font-size:22px">What will you do?</b>' +
+        '<div class="wrap" style="gap:8px">' + mine.map(function (o) { return '<button class="chip' + (x.plan === o ? ' on' : '') + '" data-a="rsPlanPick" data-day="' + day + '" data-v="' + esc(o) + '">' + esc(o) + '</button>'; }).join('') + '</div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" data-a="rsPickFor" data-day="' + day + '">' + icon('dice', 18) + 'Pick for me</button>' + (lib ? '' : '<button class="btn sm ghost" data-a="rsIdeas" data-day="' + day + '" data-lib="1">Show the idea library</button>') + '</div>' +
+        (lib ? '<span class="kicker" style="margin-top:4px">From the idea library · tap to add it</span><div class="wrap idea-lib">' + more.map(function (y) { return '<button class="chip" data-a="rsLibAdd" data-day="' + day + '" data-v="' + esc(y.t) + '" data-e="' + y.e + '">' + esc(y.t) + '</button>'; }).join('') + '</div>' : '') +
+        '<button class="btn ghost" data-a="closeSheet">Close</button>');
+    },
+    rsLibAdd: function (d) {
+      var r = S.reset, key = d.e === 'low' ? 'easy' : 'did';
+      if (r[key].indexOf(d.v) < 0) { r[key].push(d.v); rsMirror(function (y) { if (y[key].indexOf(d.v) < 0) y[key].push(d.v); }); }
+      X.rsPlanPick({ day: d.day, v: d.v });
+    },
+    rsWeekTog: function (d) {
+      var r = S.reset, ws = weekStart(d.k), plan = r.plan[ws] || rsDefaultPlan(r, ws);
+      plan[d.k] = plan[d.k] === 'free' ? 'tv' : 'free'; r.plan[ws] = plan;
+      rsMirror(function (y) { y.plan[ws] = JSON.parse(JSON.stringify(plan)); }); save(); render();
+    },
+    noteAdd: function () { addSheet('A note for later', 'What would make the app better?', '<button class="btn moss" data-a="noteSave">Save</button><button class="btn ghost" data-a="closeSheet">Cancel</button>'); var i = document.getElementById('listInput'); if (i) i.maxLength = 400; },
+    noteSave: function () { var el = document.getElementById('listInput'), v = el ? el.value.trim() : ''; if (!v) { toast('Type the note first.'); return; } ROOT.device.notes = (ROOT.device.notes || []).concat([{ d: today(), t: v, who: prof() ? prof().name : '' }]); save(); closeSheet(); toast('Noted.'); },
+    noteRm: function (d) { ROOT.device.notes.splice(+d.i, 1); save(); render(); },
+    devTog: function (d) { ROOT.device[d.k] = d.v === '1'; save(); render(); },
     rsNotice: function (d) { view.p.r.noticeWeeks = +d.v; render(); },
     rsWith: function (d) { view.p.r.members = d.v ? [ROOT.current, d.v] : [ROOT.current]; render(); },
     rsStart: function (d) { view.p.r.start = d.v; render(); },
@@ -1896,6 +2073,7 @@ function rsStepBody(p, day) {
       var r = view.p.r, edit = view.p.edit;
       if (!edit) {
         S.reset = r;
+        (view.p.restIds || []).forEach(function (id) { var h = hab(id); if (h) h.resting = r.id; });
         (r.members || []).forEach(function (pid) {
           if (pid === ROOT.current) return;
           asPerson(pid, function () { var c = JSON.parse(JSON.stringify(r)); c.why = ''; c.level = 'free'; c.levelSet = false; c.nights = {}; S.reset = c; });
@@ -1904,7 +2082,7 @@ function rsStepBody(p, day) {
       }
       var keepNights = S.reset.nights, keepPlan = S.reset.plan;
       r.nights = keepNights; r.plan = keepPlan; S.reset = r;
-      rsMirror(function (x) { ['start', 'noticeWeeks', 'resetWeeks', 'landWeeks', 'goal', 'rest', 'weekends', 'rules', 'easy', 'did', 'pulls'].forEach(function (k) { x[k] = JSON.parse(JSON.stringify(r[k])); }); });
+      rsMirror(function (x) { ['start', 'noticeWeeks', 'resetWeeks', 'landWeeks', 'goal', 'rest', 'freeDays', 'offDates', 'friction', 'ifWhen', 'ifThen', 'treat', 'rules', 'easy', 'did', 'pulls'].forEach(function (k) { x[k] = JSON.parse(JSON.stringify(r[k])); }); });
       save(); toast('Saved.'); go('reset');
     },
     rsEndAsk: function () { openSheet('<span class="kicker">End early</span><b style="font-size:22px">End the Reset now?</b><span class="small muted">Your nights are kept in the history. Nothing else changes.</span><div style="display:flex;gap:8px"><button class="btn clay" data-a="rsFinish" data-v="end">End it</button><button class="btn ghost" data-a="closeSheet">Keep going</button></div>'); },
@@ -1912,13 +2090,14 @@ function rsStepBody(p, day) {
     // reset: each evening
     rsTap: function (d) {
       var r = S.reset, k = d.day || today(), x = r.nights[k] = r.nights[k] || {};
-      if (x.tap === d.v) { delete x.tap; delete x.r; } else { x.tap = d.v; x.r = rsClassify(r, k, d.v); x.own = true; }
+      if (x.tap === d.v) { delete x.tap; delete x.r; } else { x.tap = d.v; x.r = rsClassify(r, k, d.v); x.own = true; if (d.v === 'free' && x.plan && !(x.did || []).length) x.did = [x.plan]; }
       rsMirror(function (y) { var m = y.nights[k] = y.nights[k] || {}; if (!m.own || !m.tap) { if (x.tap) { m.tap = x.tap; m.r = x.r; } else { delete m.tap; delete m.r; } } });
       if (x.r === 'drift' && rsPhase(r, k).ph === 'landing' && !rsStrict(r, addDays(k, 1)) && rsWeekNights(r, k, 'drift') >= 2) {
         var c = 0, e = k; while (c < 3) { e = addDays(e, 1); if (rsScope(r, e)) c++; }
         r.strict = e; rsMirror(function (y) { y.strict = e; });
       }
       save(); render();
+      if (x.tap === 'free') { var bb = document.querySelector('.rsbig.on'); if (bb) bb.classList.add('pulse'); }
     },
     rsCrave: function (d) { var x = S.reset.nights[d.day] = S.reset.nights[d.day] || {}; x.crave = x.crave === +d.v ? undefined : +d.v; save(); render(); },
     rsDid: function (d) { var x = S.reset.nights[d.day] = S.reset.nights[d.day] || {}, a = x.did = (x.did || []).slice(), i = a.indexOf(d.v); if (i >= 0) a.splice(i, 1); else a.push(d.v); save(); render(); },
@@ -1949,9 +2128,10 @@ function rsStepBody(p, day) {
     rsKeepTog: function (d) { var a = view.p.keep, i = a.indexOf(d.v); if (i >= 0) a.splice(i, 1); else a.push(d.v); render(); },
     rsFinish: function (d) {
       var r = S.reset; if (!r) return;
-      var keep = (view.p && view.p.keep) || [], added = 0, full = 0;
+      var keep = (view.p && view.p.keep) || [], added = 0, full = 0, rested = S.habits.filter(function (h) { return h.resting === r.id; });
+      rested.forEach(function (h) { delete h.resting; });
       if (d.v === 'keep' || d.v === 'raise') {
-        var n = Math.min(7, r.goal + (d.v === 'raise' ? 1 : 0)), ex = active().filter(function (h) { return /tv/i.test(h.name) || h.icon === 'tv'; })[0];
+        var n = Math.min(7, r.goal + (d.v === 'raise' ? 1 : 0)), ex = rested.filter(function (h) { return !h.archived; })[0] || rsTvHabits()[0];
         if (ex) { ex.freq = { type: 'week', n: n }; }
         else {
           var f = draftFrom(PRESETS.notv), asExtra = mains().length >= MAIN_SLOTS;
@@ -1965,7 +2145,7 @@ function rsStepBody(p, day) {
         added++;
       });
       S.resetsPast = (S.resetsPast || []).concat([ext(r, { ended: today(), outcome: d.v })]);
-      var again = d.v === 'again' ? ext(rsNew(), { goal: r.goal, rules: r.rules, easy: r.easy, did: r.did, pulls: r.pulls, why: r.why, rest: r.rest, weekends: r.weekends, members: r.members }) : null;
+      var again = d.v === 'again' ? ext(rsNew(), { goal: r.goal, rules: r.rules, easy: r.easy, did: r.did, pulls: r.pulls, why: r.why, treat: r.treat, ifWhen: r.ifWhen, ifThen: r.ifThen, rest: r.rest, freeDays: rsFree(r).slice(), members: r.members }) : null;
       S.reset = null; save(); sheet = null;
       if (again) { go('resetSetup', { r: again }); return; }
       toast(d.v === 'end' ? 'Reset ended.' : 'Kept.' + (added ? ' ' + plural(added, 'extra', 'extras') + ' added.' : '') + (full ? ' Some slots were full.' : ''));
