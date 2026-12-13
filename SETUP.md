@@ -37,4 +37,4 @@ In the app: Settings → Save backup file (goes to Downloads), or "Show backup a
 A tablet on the charger all the time can swell its battery after a few years. Look in Settings → Battery for a charging-protection option. If there isn't one, a smart plug that charges it a few hours a day does the same job.
 
 ## Updating the app
-Upload the changed files to the same repository. In sw.js, raise the number in `habits-v7` (to `habits-v8` and so on) so the tablet picks up the new version on its next start.
+Upload the changed files to the same repository. In sw.js, raise the number in `habits-v8` (to `habits-v9` and so on) so the tablet picks up the new version on its next start.

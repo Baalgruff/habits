@@ -1,5 +1,5 @@
 /* Offline cache. Bump VERSION when any file changes. */
-var VERSION = 'habits-v7';
+var VERSION = 'habits-v8';
 var FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));
